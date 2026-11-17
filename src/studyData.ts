@@ -623,7 +623,12 @@ export function validateBackup(input: unknown): BackupFile {
     throw new Error('O intervalo de revisão do backup deve ser um número entre 1 e 365 dias.')
   }
 
-  const records = validateStudyRecords(backup.records)
+  // Datas externas podem trazer fuso explícito; armazenamos sempre em UTC ISO.
+  const records = validateStudyRecords(backup.records).map((record) => ({
+    ...record,
+    createdAt: normalizeTimestamp(record.createdAt),
+    updatedAt: normalizeTimestamp(record.updatedAt),
+  }))
 
   return {
     app: 'Dashboard-Estudos',
@@ -655,11 +660,73 @@ export function findBackupConflicts(
     .map(({ id }) => id))
 }
 
+/** Converte um timestamp ISO em milissegundos; retorna NaN se for inválido. */
+export function parseTimestamp(value: unknown): number {
+  return typeof value === 'string' ? Date.parse(value) : Number.NaN
+}
+
+/** Normaliza qualquer data ISO válida (inclusive com fuso explícito) para UTC `toISOString()`. */
+export function normalizeTimestamp(value: string): string {
+  const time = parseTimestamp(value)
+  return Number.isNaN(time) ? value : new Date(time).toISOString()
+}
+
+export interface BackupMergePlan {
+  /** Registros novos: nenhum ID, etapa ou tópico igual existe localmente. */
+  added: StudyRecord[]
+  /** Registros que substituem o local com o mesmo ID por serem estritamente mais recentes. */
+  updated: StudyRecord[]
+  /** Registros não gravados: versão local igual ou mais recente, data inválida ou etapa/tópico de outro registro. */
+  ignored: StudyRecord[]
+}
+
+/**
+ * Fonte única da regra de mesclagem, usada pela prévia e pela gravação.
+ * Regra: o registro mais recente prevalece. Um registro do backup só substitui o local
+ * com o mesmo ID quando o seu `updatedAt` é estritamente posterior (comparação numérica,
+ * independente de fuso) e a etapa/tópico não pertence a outro registro local.
+ */
+export function planBackupMerge(
+  records: readonly StudyRecord[],
+  existing: readonly StudyRecord[],
+): BackupMergePlan {
+  const existingById = new Map(existing.map((record) => [record.id, record]))
+  const stageOwner = new Map<string, string>()
+  const topicOwner = new Map<string, string>()
+  for (const record of existing) {
+    if (record.type !== 'roadmapStage') continue
+    if (record.data.stageId) stageOwner.set(record.data.stageId, record.id)
+    if (record.data.topicId) topicOwner.set(record.data.topicId, record.id)
+  }
+  const plan: BackupMergePlan = { added: [], updated: [], ignored: [] }
+  for (const record of records) {
+    const isStage = record.type === 'roadmapStage'
+    const stageHolder = isStage && record.data.stageId ? stageOwner.get(record.data.stageId) : undefined
+    const topicHolder = isStage && record.data.topicId ? topicOwner.get(record.data.topicId) : undefined
+    const heldByOther = (stageHolder !== undefined && stageHolder !== record.id)
+      || (topicHolder !== undefined && topicHolder !== record.id)
+    const local = existingById.get(record.id)
+    if (!local) {
+      if (heldByOther) plan.ignored.push(record)
+      else plan.added.push(record)
+      continue
+    }
+    const incomingTime = parseTimestamp(record.updatedAt)
+    const localTime = parseTimestamp(local.updatedAt)
+    const isNewer = !Number.isNaN(incomingTime) && !Number.isNaN(localTime) && incomingTime > localTime
+    if (isNewer && !heldByOther) plan.updated.push(record)
+    else plan.ignored.push(record)
+  }
+  return plan
+}
+
 export interface BackupImportPreview {
   mode: 'replace' | 'merge'
   incoming: number
   existing: number
   imported: number
+  /** Registros locais com o mesmo ID que serão substituídos por versões mais recentes (somente merge). */
+  updated: number
   ignored: number
   removed: number
   settingsChanged: boolean
@@ -674,8 +741,8 @@ export function previewBackupImport(
   mode: 'replace' | 'merge',
   currentSettings?: AppSettings,
 ): BackupImportPreview {
-  const conflicts = mode === 'merge' ? findBackupConflicts(backup.records, existing) : new Set<string>()
-  const imported = mode === 'replace' ? backup.records.length : backup.records.length - conflicts.size
+  const plan = mode === 'merge' ? planBackupMerge(backup.records, existing) : undefined
+  const imported = plan ? plan.added.length + plan.updated.length : backup.records.length
   const removed = mode === 'replace' ? existing.length : 0
   const incomingByType: Partial<Record<RecordType, number>> = {}
   for (const record of backup.records) {
@@ -695,8 +762,11 @@ export function previewBackupImport(
   if (mode === 'replace' && existing.length > 0 && backup.records.length < existing.length) {
     warnings.push(`O backup tem ${backup.records.length} registro(s), menos que os ${existing.length} existentes. Confirme que ele é completo.`)
   }
-  if (mode === 'merge' && conflicts.size > 0) {
-    warnings.push(`${conflicts.size} registro(s) do backup serão ignorados porque o ID, a etapa ou o tópico já existe nesta origem.`)
+  if (plan && plan.updated.length > 0) {
+    warnings.push(`${plan.updated.length} registro(s) local(is) serão substituídos pela versão do backup, que é mais recente.`)
+  }
+  if (plan && plan.ignored.length > 0) {
+    warnings.push(`${plan.ignored.length} registro(s) do backup serão ignorados porque a versão local é igual ou mais recente, ou porque a etapa ou o tópico já pertence a outro registro.`)
   }
   if (mode === 'merge' && backup.records.length === 0) {
     warnings.push('O backup não contém registros; a mesclagem não altera nada.')
@@ -709,7 +779,8 @@ export function previewBackupImport(
     incoming: backup.records.length,
     existing: existing.length,
     imported,
-    ignored: mode === 'merge' ? conflicts.size : 0,
+    updated: plan ? plan.updated.length : 0,
+    ignored: plan ? plan.ignored.length : 0,
     removed,
     settingsChanged,
     incomingByType,

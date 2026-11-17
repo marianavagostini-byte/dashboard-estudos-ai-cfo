@@ -38,6 +38,7 @@ const databaseUrl = await transpile('../src/studyDatabase.ts', [
   ['./studySession', studySessionUrl],
 ])
 const { importData, dbResetDatabase } = await import(databaseUrl)
+const { previewBackupImport, validateBackup } = await import(studyDataUrl)
 
 const timestamp = '2026-01-01T12:00:00.000Z'
 const laterTimestamp = '2026-02-01T12:00:00.000Z'
@@ -301,4 +302,75 @@ test('importData continua rejeitando backup vazio na substituição sem abrir tr
     assert.deepEqual(fixture.events, [])
     assert.deepEqual(recordIds(fixture), ['local'])
   })
+})
+
+function stageRecord(id, stageId, overrides = {}) {
+  return fictitiousRecord(id, {
+    type: 'roadmapStage',
+    data: { moduleId: 'modulo-ficticio', stageId, status: 'Em andamento' },
+    ...overrides,
+  })
+}
+
+test('A2/A6: prévia e gravação da mesclagem coincidem, com datas comparadas por instante e não por texto', async () => {
+  const local = [
+    fictitiousRecord('mais-antigo-local'),
+    fictitiousRecord('mais-recente-local', { updatedAt: laterTimestamp }),
+    fictitiousRecord('empate'),
+    fictitiousRecord('fuso-mais-recente'), // 12:00Z local
+    fictitiousRecord('fuso-mais-antigo'), // 12:00Z local
+    stageRecord('etapa-local', 'etapa-ficticia'),
+  ]
+  const incoming = [
+    fictitiousRecord('mais-antigo-local', { title: 'importado', updatedAt: laterTimestamp }), // substitui
+    fictitiousRecord('mais-recente-local', { title: 'importado' }), // ignora: local é mais recente
+    fictitiousRecord('empate', { title: 'importado' }), // ignora: empate mantém o local
+    // 10:00-03:00 = 13:00Z, mais recente; como texto pareceria mais antigo.
+    fictitiousRecord('fuso-mais-recente', { title: 'importado', updatedAt: '2026-01-01T10:00:00-03:00' }),
+    // 14:00+03:00 = 11:00Z, mais antigo; como texto pareceria mais recente.
+    fictitiousRecord('fuso-mais-antigo', { title: 'importado', updatedAt: '2026-01-01T14:00:00+03:00' }),
+    // Mesma etapa, ID diferente e mais recente: nunca duplica nem sobrescreve a etapa de outro registro.
+    stageRecord('etapa-importada', 'etapa-ficticia', { title: 'importado', updatedAt: laterTimestamp }),
+    fictitiousRecord('novo', { title: 'importado' }), // adiciona
+  ]
+  const backup = backupWith(incoming)
+  const preview = previewBackupImport(validateBackup(backup), local, 'merge')
+  assert.equal(preview.imported, 3)
+  assert.equal(preview.updated, 2)
+  assert.equal(preview.ignored, 4)
+  assert.equal(preview.removed, 0)
+
+  const fixture = createFakeIndexedDb(local)
+  await withFakeIndexedDb(fixture, async () => {
+    const result = await settleWithin(importData(backup, 'merge'))
+    assert.deepEqual(result, { imported: preview.imported, ignored: preview.ignored }, 'a gravação deve coincidir com a prévia')
+  })
+
+  const titles = Object.fromEntries([...fixture.stores.records.values()].map((record) => [record.id, record.title]))
+  const written = Object.entries(titles).filter(([, title]) => title === 'importado').map(([id]) => id).sort()
+  assert.deepEqual(written, ['fuso-mais-recente', 'mais-antigo-local', 'novo'])
+  assert.equal(fixture.stores.records.size, local.length + 1, 'somente o registro novo é acrescentado')
+  assert.ok(!fixture.stores.records.has('etapa-importada'), 'a etapa já pertence a outro registro local')
+  assert.equal(fixture.stores.records.get('fuso-mais-recente').updatedAt, '2026-01-01T13:00:00.000Z', 'datas externas são gravadas em UTC ISO')
+})
+
+test('A2/A6: a prévia da mesclagem informa substituições e não promete ignorar registros que serão gravados', () => {
+  const local = [fictitiousRecord('compartilhado')]
+  const newer = previewBackupImport(validateBackup(backupWith([
+    fictitiousRecord('compartilhado', { updatedAt: laterTimestamp }),
+  ])), local, 'merge')
+  assert.equal(newer.imported, 1)
+  assert.equal(newer.updated, 1)
+  assert.equal(newer.ignored, 0)
+  assert.ok(newer.warnings.some((warning) => warning.includes('serão substituídos')))
+  assert.ok(!newer.warnings.some((warning) => warning.includes('ignorados')))
+
+  const older = previewBackupImport(validateBackup(backupWith([
+    fictitiousRecord('compartilhado', { updatedAt: '2025-12-31T23:59:59.000Z' }),
+  ])), local, 'merge')
+  assert.deepEqual([older.imported, older.updated, older.ignored], [0, 0, 1])
+  assert.ok(!older.warnings.some((warning) => warning.includes('serão substituídos')))
+
+  const replace = previewBackupImport(validateBackup(backupWith([fictitiousRecord('compartilhado')])), local, 'replace')
+  assert.equal(replace.updated, 0, 'updated só se aplica à mesclagem')
 })

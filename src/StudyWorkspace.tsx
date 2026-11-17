@@ -378,7 +378,7 @@ function SettingsPanel({
       }
       notify(mode === 'replace'
         ? `${result.imported} registros restaurados; ${records.length} registro(s) anterior(es) substituído(s).`
-        : `${result.imported} registros importados; ${result.ignored} ignorados por conflito de ID, etapa ou tópico.`)
+        : `${result.imported} registros gravados (novos ou mais recentes); ${result.ignored} ignorados (versão local igual ou mais recente, ou conflito de etapa/tópico).`)
       resetBackupPreview()
       if (backupFileRef.current) backupFileRef.current.value = ''
     } catch (error) {
@@ -498,7 +498,7 @@ function SettingsPanel({
         <label className="form-field" htmlFor="backup-mode">
           <span>Modo de importação</span>
           <select id="backup-mode" name="backupMode" value={mode} onChange={(event) => { setMode(event.target.value as 'replace' | 'merge'); resetBackupPreview() }}>
-            <option value="merge">Mesclar sem sobrescrever IDs existentes</option>
+            <option value="merge">Mesclar (a versão mais recente de cada registro prevalece)</option>
             <option value="replace">Substituir todos os dados locais</option>
           </select>
         </label>
@@ -509,8 +509,9 @@ function SettingsPanel({
           <div className="section-heading"><div><span className="eyebrow">Prévia · backup v{pendingBackup.version}</span><h3 id="backup-preview-title">Nada foi gravado ainda</h3></div></div>
           <ul className="backup-preview-counts">
             <li><strong>{backupPreview.incoming}</strong> registro(s) no arquivo</li>
-            <li><strong>{backupPreview.imported}</strong> será(ão) importado(s)</li>
-            <li><strong>{backupPreview.ignored}</strong> ignorado(s) por conflito</li>
+            <li><strong>{backupPreview.imported}</strong> será(ão) gravado(s)</li>
+            {backupPreview.mode === 'merge' && <li><strong>{backupPreview.updated}</strong> registro(s) local(is) substituído(s) por versão mais recente</li>}
+            <li><strong>{backupPreview.ignored}</strong> ignorado(s) (versão local igual ou mais recente, ou conflito de etapa/tópico)</li>
             <li><strong>{backupPreview.removed}</strong> registro(s) local(is) removido(s)</li>
             <li><strong>{backupPreview.existing}</strong> registro(s) nesta origem</li>
           </ul>

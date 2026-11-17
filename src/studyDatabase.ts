@@ -1,6 +1,7 @@
 import {
   initialTopics,
-  findBackupConflicts,
+  planBackupMerge,
+  normalizeTimestamp,
   getCatalogTopicRecord,
   markRoadmapStageReviewed,
   setCatalogTopicStatus,
@@ -336,25 +337,14 @@ export async function importData(backup: BackupFile, mode: 'replace' | 'merge'):
       const request = store.getAll()
       request.onsuccess = () => {
         try {
-          const existingRecords = request.result as StudyRecord[]
-          const existingById = new Map(existingRecords.map((record) => [record.id, record]))
-          const conflicts = findBackupConflicts(validatedBackup.records, existingRecords)
-          for (const record of validatedBackup.records) {
-            if (conflicts.has(record.id)) {
-              // C5: não ignore silenciosamente um entrante mais recente. Substitua somente
-              // quando estiver estritamente mais atual; empates mantêm o registro local.
-              const existing = existingById.get(record.id)
-              const maisRecente = existing
-                ? (record.updatedAt ?? '') > (existing.updatedAt ?? '')
-                : false
-              if (!maisRecente) {
-                // pula este registro, mantém o local
-                continue
-              }
-              store.put(record) // sobrescreve o registro local mais antigo
-            } else {
-              store.add(record) // novo registro, nenhum conflito
-            }
+          // Mesma regra da prévia (planBackupMerge): o registro mais recente prevalece.
+          const plan = planBackupMerge(validatedBackup.records, request.result as StudyRecord[])
+          for (const record of plan.added) {
+            store.add(record)
+            imported += 1
+          }
+          for (const record of plan.updated) {
+            store.put(record)
             imported += 1
           }
         } catch (error) {
@@ -418,6 +408,8 @@ export async function importStudySession(input: unknown): Promise<StudySessionIm
       }
     }
 
+    // A data da sessão pode vir com fuso explícito (ex.: -03:00); grava sempre em UTC ISO.
+    const sessionTimestamp = normalizeTimestamp(session.date)
     const sessionRecord: StudyRecord = {
       id: `chat-session:${session.session_id}`,
       type: 'session',
@@ -436,15 +428,15 @@ export async function importStudySession(input: unknown): Promise<StudySessionIm
         durationMinutes: session.duration_minutes === null ? '' : String(session.duration_minutes),
         git: JSON.stringify(session.git),
       },
-      createdAt: session.date,
-      updatedAt: session.date,
+      createdAt: sessionTimestamp,
+      updatedAt: sessionTimestamp,
     }
     store.add(sessionRecord)
 
     for (const update of session.roadmap_updates) {
       const stage = stageById.get(update.stage_id)!
       const current = existingStageRecords.get(update.stage_id)
-      store.put(setRoadmapStageStatus(stage, current, update.status, session.date.slice(0, 10), session.date))
+      store.put(setRoadmapStageStatus(stage, current, update.status, session.date.slice(0, 10), sessionTimestamp))
       if (current?.data.status !== update.status) updatedStages += 1
     }
   }
