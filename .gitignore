@@ -36,3 +36,4 @@ coverage
 *.njsproj
 *.sln
 *.sw?
+dist-e2e-next/

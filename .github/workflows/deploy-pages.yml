@@ -47,6 +47,9 @@ jobs:
       - run: npm run build
         env:
           GITHUB_ACTIONS: 'true'
+          # Valores públicos (URL e chave publishable). Sem eles, a sincronização fica oculta.
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
       - uses: actions/configure-pages@v5
         with:
           enablement: true

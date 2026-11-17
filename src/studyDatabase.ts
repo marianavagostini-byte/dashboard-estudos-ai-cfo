@@ -21,6 +21,7 @@ import { getCatalogTopicStatus } from './catalogProgress'
 import { findStudyTopic } from './studyCatalog'
 import { validateTopicStudySession, type TopicStudySession } from './studyTopicSession'
 import { validateStudySession } from './studySession'
+import type { ApplyItem, ApplyOutcome, SyncState } from './syncEngine'
 
 const databaseName = 'dashboard-estudos'
 const databaseVersion = 1
@@ -533,4 +534,64 @@ export async function importTopicStudySession(input: unknown, approvedByUser: bo
     throw error
   }
   return { sessionId: session.session_id, updatedStages }
+}
+
+/* Sincronização entre dispositivos: o estado de sincronização fica no store de
+   configurações (chave própria), fora dos backups e sem alterar o esquema. */
+
+const syncStateKey = 'cloud-sync'
+
+export async function loadSyncState(): Promise<unknown> {
+  const database = await openDatabase()
+  const transaction = database.transaction(settingsStore, 'readonly')
+  const request = transaction.objectStore(settingsStore).get(syncStateKey)
+  const result = await new Promise<{ key: string; value: SyncState } | undefined>((resolve, reject) => {
+    request.onsuccess = () => resolve(request.result)
+    request.onerror = () => reject(request.error ?? new Error('Não foi possível ler o estado da sincronização.'))
+  })
+  await completeTransaction(transaction)
+  return result?.value
+}
+
+export async function saveSyncState(state: SyncState): Promise<void> {
+  const database = await openDatabase()
+  const transaction = database.transaction(settingsStore, 'readwrite')
+  transaction.objectStore(settingsStore).put({ key: syncStateKey, value: state })
+  await completeTransaction(transaction)
+}
+
+/**
+ * Grava versões canônicas vindas do servidor somente se o registro local ainda
+ * tiver a assinatura esperada, verificando dentro da mesma transação. Assim uma
+ * edição feita durante a sincronização nunca é sobrescrita. Nunca apaga.
+ */
+export async function applyIfUnchanged(
+  items: ApplyItem[],
+  signature: (record: StudyRecord) => string,
+): Promise<Map<string, ApplyOutcome>> {
+  const validRecords = validateStudyRecords(items.map(({ record }) => record))
+  const outcomes = new Map<string, ApplyOutcome>()
+  const database = await openDatabase()
+  const transaction = database.transaction(recordsStore, 'readwrite')
+  const transactionComplete = completeTransaction(transaction)
+  const store = transaction.objectStore(recordsStore)
+  validRecords.forEach((record, index) => {
+    const expected = items[index].expected
+    const request = store.get(record.id)
+    request.onsuccess = () => {
+      const current = request.result as StudyRecord | undefined
+      const currentSig = current ? signature(current) : null
+      if (currentSig === expected) {
+        store.put(record)
+        outcomes.set(record.id, 'applied')
+      } else {
+        outcomes.set(record.id, 'changed')
+      }
+    }
+    request.onerror = () => {
+      try { transaction.abort() } catch { /* já finalizada */ }
+    }
+  })
+  await transactionComplete
+  return outcomes
 }
