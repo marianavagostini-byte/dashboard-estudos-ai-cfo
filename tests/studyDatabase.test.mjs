@@ -25,8 +25,13 @@ const studySessionUrl = await transpile('../src/studySession.ts', [
   ['./learningRoadmap', learningRoadmapUrl],
 ])
 const topicSessionUrl = await transpile('../src/studyTopicSession.ts', [['./studyCatalog', studyCatalogUrl]])
+const catalogProgressUrl = await transpile('../src/catalogProgress.ts', [
+  ['./studyData', studyDataUrl],
+  ['./studyCatalog', studyCatalogUrl],
+])
 const databaseUrl = await transpile('../src/studyDatabase.ts', [
   ['./studyData', studyDataUrl],
+  ['./catalogProgress', catalogProgressUrl],
   ['./learningRoadmap', learningRoadmapUrl],
   ['./studyCatalog', studyCatalogUrl],
   ['./studyTopicSession', topicSessionUrl],

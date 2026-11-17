@@ -16,7 +16,7 @@ import {
   type StudyRecord,
 } from './studyData'
 import { learningRoadmap } from './learningRoadmap'
-import { getCatalogTopicStatus } from './studyData'
+import { getCatalogTopicStatus } from './catalogProgress'
 import { findStudyTopic } from './studyCatalog'
 import { validateTopicStudySession, type TopicStudySession } from './studyTopicSession'
 import { validateStudySession } from './studySession'
