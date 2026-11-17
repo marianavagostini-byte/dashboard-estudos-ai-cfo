@@ -306,64 +306,73 @@ export async function importData(backup: BackupFile, mode: 'replace' | 'merge'):
   const database = await openDatabase()
   const transaction = database.transaction([recordsStore, settingsStore], 'readwrite')
   const store = transaction.objectStore(recordsStore)
+  // Único ponto de conclusão: resolve em `complete` e rejeita em `abort`/`error`.
+  // Os handlers da transação não são reatribuídos depois disso.
   const transactionComplete = completeTransaction(transaction)
+  let imported = 0
+  let importError: unknown
 
-  const processImport = new Promise<BackupImportResult>((resolve) => {
-    let imported = 0
+  // Qualquer falha ao enfileirar as gravações aborta a transação inteira,
+  // para que nenhuma importação parcial seja confirmada.
+  const abortImport = (error: unknown) => {
+    importError ??= error
+    try {
+      transaction.abort()
+    } catch {
+      // A transação já foi finalizada; a falha é reportada por `transactionComplete`.
+    }
+  }
+
+  try {
     if (mode === 'replace') {
       store.clear()
       validatedBackup.records.forEach((record) => {
         store.add(record)
         imported += 1
       })
+      transaction.objectStore(settingsStore).put({ key: 'app', value: validatedBackup.settings })
     } else {
       // modo merge: ler registros existentes e aplicar regras de conflito
       const request = store.getAll()
       request.onsuccess = () => {
-        const existingRecords = request.result as StudyRecord[]
-        const existingById = new Map(existingRecords.map((record) => [record.id, record]))
-        const conflicts = findBackupConflicts(validatedBackup.records, existingRecords)
-        for (const record of validatedBackup.records) {
-          if (conflicts.has(record.id)) {
-            // C5: não ignore silenciosamente um entrante mais recente. Substitua somente
-            // quando estiver estritamente mais atual; empates mantêm o registro local.
-            const existing = existingById.get(record.id)
-            const maisRecente = existing
-              ? (record.updatedAt ?? '') > (existing.updatedAt ?? '')
-              : false
-            if (!maisRecente) {
-              // pula este registro, mantém o local
-              continue
+        try {
+          const existingRecords = request.result as StudyRecord[]
+          const existingById = new Map(existingRecords.map((record) => [record.id, record]))
+          const conflicts = findBackupConflicts(validatedBackup.records, existingRecords)
+          for (const record of validatedBackup.records) {
+            if (conflicts.has(record.id)) {
+              // C5: não ignore silenciosamente um entrante mais recente. Substitua somente
+              // quando estiver estritamente mais atual; empates mantêm o registro local.
+              const existing = existingById.get(record.id)
+              const maisRecente = existing
+                ? (record.updatedAt ?? '') > (existing.updatedAt ?? '')
+                : false
+              if (!maisRecente) {
+                // pula este registro, mantém o local
+                continue
+              }
+              store.put(record) // sobrescreve o registro local mais antigo
+            } else {
+              store.add(record) // novo registro, nenhum conflito
             }
-            store.put(record) // sobrescreve o registro local mais antigo
-          } else {
-            store.add(record) // novo registro, nenhum conflito
+            imported += 1
           }
-          imported += 1
+        } catch (error) {
+          abortImport(error)
         }
       }
-      request.onerror = () => transaction.abort()
+      request.onerror = () => abortImport(request.error ?? new Error('Não foi possível ler os registros locais para mesclar.'))
     }
-
-    // quando a transação finalizar, resolver com os resultados
-    transaction.oncomplete = () => {
-      resolve({ imported, ignored: validatedBackup.records.length - imported })
-    }
-    transaction.onabort = () => {
-      resolve({ imported: 0, ignored: validatedBackup.records.length })
-    }
-    transaction.onerror = () => {
-      resolve({ imported: 0, ignored: validatedBackup.records.length })
-    }
-  })
-
-  if (mode === 'replace') {
-    transaction.objectStore(settingsStore).put({ key: 'app', value: validatedBackup.settings })
+  } catch (error) {
+    abortImport(error)
   }
 
-  await transactionComplete
-  const result = await processImport
-  return result
+  try {
+    await transactionComplete
+  } catch (error) {
+    throw importError ?? error
+  }
+  return { imported, ignored: validatedBackup.records.length - imported }
 }
 
 export interface StudySessionImportResult {
