@@ -37,3 +37,6 @@ coverage
 *.sln
 *.sw?
 dist-e2e-next/
+
+# Wrangler (Cloudflare): cache e estado local
+.wrangler/
