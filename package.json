@@ -7,23 +7,26 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "test": "node --test tests/studyDatabase.test.mjs tests/studyData.test.mjs tests/safeCommit.test.mjs tests/backupComparison.test.mjs",
+    "test": "node --test tests/studyDatabase.test.mjs tests/studyData.test.mjs tests/safeCommit.test.mjs tests/backupComparison.test.mjs tests/syncEngine.test.mjs tests/pwa.test.mjs",
     "session:validate": "node scripts/validate-study-session.mjs",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:pwa": "node scripts/pwa-e2e.mjs"
   },
   "dependencies": {
+    "@supabase/supabase-js": "^2.119.0",
     "react": "^19.2.8",
     "react-dom": "^19.2.8"
   },
   "devDependencies": {
-    "playwright": "1.64.1",
     "@types/node": "^24.13.3",
     "@types/react": "^19.2.18",
     "@types/react-dom": "^19.2.7",
     "@vitejs/plugin-react": "^6.1.1",
     "oxlint": "^1.81.0",
+    "playwright": "1.64.1",
     "typescript": "~6.0.2",
-    "vite": "^8.3.0"
+    "vite": "^8.3.0",
+    "wrangler": "4.164.0"
   },
   "directories": {
     "doc": "docs",

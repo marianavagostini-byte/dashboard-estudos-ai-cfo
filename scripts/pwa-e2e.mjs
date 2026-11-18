@@ -1,0 +1,102 @@
+/* Teste de ponta a ponta da PWA sobre o build de produção (dist).
+   Uso: npm run build && node scripts/pwa-e2e.mjs
+   Usa um perfil de navegador temporário: nenhum dado real é lido ou alterado. */
+import { execFileSync } from 'node:child_process'
+import { createServer } from 'node:http'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { extname, join } from 'node:path'
+import { chromium } from 'playwright'
+
+const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' }
+let root = 'dist'
+const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)[1]
+const server = createServer((req, res) => {
+  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
+  // Igual ao Cloudflare Pages ("pretty URLs"): /index.html e /index redirecionam (308) para /.
+  if (/\/index(\.html)?$/.test(path)) {
+    res.writeHead(308, { location: path.replace(/index(\.html)?$/, '') })
+    res.end()
+    return
+  }
+  let file = join(root, path)
+  if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
+  res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'content-security-policy': csp })
+  res.end(readFileSync(file))
+})
+await new Promise((resolve) => server.listen(4180, '127.0.0.1', resolve))
+const url = 'http://127.0.0.1:4180/'
+const profile = mkdtempSync(join(tmpdir(), 'pwa-e2e-'))
+// CHROME=<caminho> usa um executável específico; sem ele, usa o Google Chrome instalado no computador.
+const launch = process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' }
+const context = await chromium.launchPersistentContext(profile, { ...launch, headless: true })
+const page = context.pages()[0] ?? await context.newPage()
+const results = []
+const cspViolations = []
+page.on('console', (message) => { if (/Content Security Policy|Refused to/i.test(message.text())) cspViolations.push(message.text()) })
+const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'OK  ' : 'FALHOU'} ${name}${detail ? ` — ${detail}` : ''}`) }
+const waitController = () => page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15000 })
+
+try {
+  await page.goto(url)
+  await page.evaluate(() => navigator.serviceWorker.ready)
+  await waitController()
+  await page.waitForTimeout(1000)
+  check('1ª visita não recarrega a página sozinha', page.url() === url && await page.evaluate(() => performance.getEntriesByType('navigation').length === 1 && performance.navigation.type === 0))
+  await page.reload(); await waitController()
+  check('service worker ativo e controlando a página', true)
+
+  const cdp = await context.newCDPSession(page)
+  const { installabilityErrors } = await cdp.send('Page.getInstallabilityErrors')
+  check('Chrome considera a PWA instalável', installabilityErrors.length === 0, JSON.stringify(installabilityErrors))
+  const manifest = await cdp.send('Page.getAppManifest')
+  check('manifesto lido pelo Chrome sem erros', manifest.errors.length === 0 && manifest.url.endsWith('/manifest.webmanifest'), JSON.stringify(manifest.errors))
+
+  const cached = await page.evaluate(async () => {
+    const keys = await caches.keys(); const urls = []
+    for (const key of keys) for (const req of await (await caches.open(key)).keys()) urls.push(req.url)
+    return { keys, urls }
+  })
+  check('um único cache, versionado', cached.keys.length === 1 && cached.keys[0].startsWith('dashboard-estudos-'), cached.keys.join(','))
+  check('cache só contém arquivos do próprio site', cached.urls.every((u) => u.startsWith(url)), `${cached.urls.length} arquivos`)
+  check('cache não contém Supabase, sw.js nem _headers', !cached.urls.some((u) => /supabase|sw\.js|_headers/.test(u)))
+
+  // Dado local sintético (perfil temporário) para provar que atualização e offline não perdem dados.
+  await page.evaluate(() => new Promise((resolve, reject) => {
+    const open = indexedDB.open('dashboard-estudos')
+    open.onsuccess = () => {
+      const tx = open.result.transaction('records', 'readwrite')
+      tx.objectStore('records').put({ id: 'e2e:pwa', type: 'material', title: 'E2E PWA', data: { status: 'Não iniciado', kind: 'Outro' }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() })
+      tx.oncomplete = resolve; tx.onerror = () => reject(tx.error)
+    }
+  }))
+
+  await context.setOffline(true)
+  await page.reload()
+  await page.waitForFunction(() => !/Carregando/.test(document.querySelector('.sidebar-storage')?.textContent ?? 'Carregando'), null, { timeout: 15000 })
+  const offlineText = await page.locator('.sidebar-storage').innerText()
+  check('abre offline após o primeiro carregamento', /1 registros?/.test(offlineText), offlineText)
+  await context.setOffline(false)
+
+  // Nova versão: outro build, mesmo endereço.
+  execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', 'dist-e2e-next', '--emptyOutDir'], { stdio: 'ignore' })
+  const oldVersion = await page.evaluate(async () => (await caches.keys())[0])
+  root = 'dist-e2e-next'
+  await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update())
+  await page.locator('.update-banner').waitFor({ timeout: 15000 })
+  check('aviso de nova versão aparece e espera confirmação', await page.evaluate(async () => (await caches.keys()).length >= 1))
+  await Promise.all([page.waitForEvent('load'), page.locator('.update-banner button').click()])
+  await waitController()
+  const after = await page.evaluate(async () => ({ keys: await caches.keys(), text: document.querySelector('.sidebar-storage')?.textContent }))
+  check('após Atualizar, só o cache novo permanece', after.keys.length === 1 && after.keys[0] !== oldVersion, `${oldVersion} -> ${after.keys[0]}`)
+  check('dados do IndexedDB preservados na atualização', /1 registros?/.test(after.text ?? ''), after.text)
+  check('nenhuma violação da CSP de produção', cspViolations.length === 0, cspViolations.slice(0, 2).join(' | '))
+} catch (error) {
+  check('execução', false, String(error))
+} finally {
+  await context.close(); server.close()
+  rmSync(profile, { recursive: true, force: true }); rmSync('dist-e2e-next', { recursive: true, force: true })
+}
+const failed = results.filter((r) => !r.ok).length
+console.log(`\n${results.length - failed} OK, ${failed} falha(s)`)
+process.exit(failed ? 1 : 0)

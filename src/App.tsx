@@ -2,6 +2,9 @@ import { useCallback, useEffect, useState } from 'react'
 import { StudyWorkspace, type WorkspaceSection } from './StudyWorkspace'
 import { getLocalDate, type StudyRecord } from './studyData'
 import { listRecords } from './studyDatabase'
+import { useCloudSync } from './cloudSync'
+import { SyncPanel } from './SyncPanel'
+import { UpdateBanner } from './UpdateBanner'
 import {
   calculateCatalogProgress,
   listCurriculumTopics,
@@ -268,6 +271,15 @@ function App() {
     }
   }, [])
 
+  const sync = useCloudSync(async () => { await refresh() })
+  const { requestSync } = sync
+
+  // Alterações locais continuam gravadas primeiro no IndexedDB; depois são enviadas.
+  const refreshAndSync = useCallback(async () => {
+    await refresh()
+    requestSync()
+  }, [refresh, requestSync])
+
   useEffect(() => {
     let mounted = true
     async function initialize() {
@@ -326,6 +338,8 @@ function App() {
           <span className="storage-dot" />
           {loading ? 'Carregando armazenamento local…' : storageError ? 'Armazenamento indisponível' : `${records.length} registros · ${window.location.origin}`}
         </p>
+        <SyncPanel sync={sync} />
+        <UpdateBanner />
       </aside>
 
       <main className="main-panel">
@@ -342,7 +356,7 @@ function App() {
                 section={activeSection}
                 records={records}
                 notify={showNotice}
-                refresh={refresh}
+                refresh={refreshAndSync}
                 selectedStageId={selectedStageId}
                 onOpenStage={openStage}
               />
