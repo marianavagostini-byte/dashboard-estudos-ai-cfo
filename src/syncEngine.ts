@@ -1,4 +1,4 @@
-import type { StudyRecord } from './studyData'
+import { isImmutableV3RecordId, type StudyRecord } from './studyData'
 
 /**
  * Motor de sincronização incremental (sem rede nem IndexedDB, testável em memória).
@@ -234,6 +234,12 @@ export async function runSync(
 
   // 2) Envia o que difere da última versão canônica; aplica a resposta do servidor.
   const changed = (await local.listRecords()).filter((record) => state.synced[record.id]?.sig !== recordSignature(record))
+  const changedImmutable = changed.find((record) =>
+    isImmutableV3RecordId(record.id)
+    && (state.synced[record.id]?.sig !== undefined || state.seen[record.id] !== undefined))
+  if (changedImmutable) {
+    throw new Error(`O registro v3 imutável ${changedImmutable.id} diverge da versão já sincronizada; nenhuma alteração foi enviada.`)
+  }
   // Restauração de backup: o registro local ficou MAIS ANTIGO que a versão que
   // este próprio aparelho já sincronizou. Não é enviado sem decisão explícita.
   // (Uma edição concorrente mais antiga que a de outro aparelho NÃO é restauração:

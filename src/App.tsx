@@ -11,8 +11,9 @@ import {
   countRecordedCatalogTopics,
   listCatalogTopics,
   getNextRecommendedTopic,
+  getCatalogTopicStatus,
 } from './catalogProgress'
-import { getCatalogTopicStatus } from './studyData'
+import { loadStoredReports } from './studyReportStore'
 import './App.css'
 
 const iconShapes = {
@@ -138,7 +139,12 @@ function Overview({
   const nextTopicInProgress = !!nextTopic && getCatalogTopicStatus(nextTopic.topic.id, records) === 'Em andamento'
   const trackedCount = countRecordedCatalogTopics(curriculumTopics, records)
   const legacyStageCount = records.filter(({ type, data }) => type === 'roadmapStage' && !data.topicId).length
-  const sessionCount = records.filter(({ type }) => type === 'session').length
+  const sessionCount = records.filter(({ type, id, data }) => type === 'session' && id === `chat-session:${data.sessionId}`).length
+  const reportRecords = records.filter(({ id }) => id.startsWith('gemini-report:'))
+  const validReportIds = new Set(loadStoredReports(records).entries.keys())
+  const reportCount = reportRecords.filter(({ id }) => validReportIds.has(id)).length
+  const invalidReportCount = reportRecords.length - reportCount
+  const confirmationCount = records.filter(({ id }) => id.startsWith('topic-completion:')).length
   const dsaEntries = listCatalogTopics({ parallelOnly: true })
   const proposedDsaCount = dsaEntries.filter((entry) => entry.topic?.origin === 'proposta').length
   const inProgressCount = areas.reduce((sum, area) => sum + area.inProgress, 0)
@@ -240,6 +246,9 @@ function Overview({
           <li><strong>Tópicos do catálogo com registro:</strong> {trackedCount}</li>
           <li><strong>Etapas legadas preservadas (sem tópico atual):</strong> {legacyStageCount}</li>
           <li><strong>Sessões importadas:</strong> {sessionCount}</li>
+          <li><strong>Relatórios v3 válidos:</strong> {reportCount}</li>
+          {invalidReportCount > 0 && <li role="status"><strong>Relatórios v3 inválidos preservados:</strong> {invalidReportCount} (não usados como evidência)</li>}
+          <li><strong>Confirmações de conclusão:</strong> {confirmationCount}</li>
           <li><strong>DSA propostos, aguardando confirmação:</strong> {proposedDsaCount} de {dsaEntries.length}</li>
         </ul>
         <details className="reference-history">

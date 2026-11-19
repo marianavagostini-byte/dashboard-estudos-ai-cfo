@@ -8,6 +8,7 @@ import {
   setRoadmapStageStatus,
   validateBackup,
   validateStudyRecords,
+  isImmutableV3RecordId,
   type AppSettings,
   type BackupFile,
   type CatalogTopicStatus,
@@ -19,7 +20,7 @@ import {
 import { learningRoadmap } from './learningRoadmap'
 import { getCatalogTopicStatus } from './catalogProgress'
 import { findStudyTopic } from './studyCatalog'
-import { validateTopicStudySession, type TopicStudySession } from './studyTopicSession'
+import { derivedTopicStatuses, validateTopicStudySession, type TopicStudySession } from './studyTopicSession'
 import { validateStudySession } from './studySession'
 import type { ApplyItem, ApplyOutcome, SyncState } from './syncEngine'
 
@@ -100,6 +101,9 @@ export async function saveRecord(record: StudyRecord): Promise<void> {
 
 export async function saveRecords(records: StudyRecord[]): Promise<void> {
   const validRecords = validateStudyRecords(records)
+  if (validRecords.some(({ id }) => isImmutableV3RecordId(id))) {
+    throw new Error('Registros v3 imutáveis só podem ser gravados pelos fluxos dedicados.')
+  }
   const database = await openDatabase()
   const transaction = database.transaction(recordsStore, 'readwrite')
   const store = transaction.objectStore(recordsStore)
@@ -115,6 +119,7 @@ export async function saveCatalogTopicStatus(
   status: CatalogTopicStatus,
   date?: string,
   timestamp?: string,
+  approvedReclassification = false,
 ): Promise<void> {
   const database = await openDatabase()
   const transaction = database.transaction(recordsStore, 'readwrite')
@@ -127,6 +132,9 @@ export async function saveCatalogTopicStatus(
   getRequest.onsuccess = () => {
     try {
       const existing = getRequest.result as StudyRecord | undefined
+      if (existing?.data.status === 'Concluído' && status !== 'Concluído' && !approvedReclassification) {
+        throw new Error('Rebaixar um tópico concluído exige aviso e confirmação explícita.')
+      }
       const updated = setCatalogTopicStatus(topic, existing, status, date, timestamp)
       const putRequest = store.put(updated)
 
@@ -213,6 +221,9 @@ export async function removeRecord(id: string): Promise<void> {
 }
 
 export async function removeRecords(ids: string[]): Promise<void> {
+  if (ids.some(isImmutableV3RecordId)) {
+    throw new Error('Registros v3 imutáveis não podem ser removidos por gravações genéricas.')
+  }
   const database = await openDatabase()
   const transaction = database.transaction(recordsStore, 'readwrite')
   const store = transaction.objectStore(recordsStore)
@@ -516,6 +527,8 @@ export async function importTopicStudySession(input: unknown, approvedByUser: bo
     }
     store.add(sessionRecord)
     for (const update of session.topic_updates) {
+      // Sem mudança em status derivado: a sessão fica no histórico, mas nenhum registro de tópico é gravado.
+      if (derivedTopicStatuses.includes(update.proposed_status) && update.proposed_status === update.expected_status) continue
       const resolved = findStudyTopic(update.topic_id)!
       const current = getCatalogTopicRecord(existingRecords, update.topic_id)
       store.put(setCatalogTopicStatus({
@@ -575,12 +588,20 @@ export async function applyIfUnchanged(
   const transaction = database.transaction(recordsStore, 'readwrite')
   const transactionComplete = completeTransaction(transaction)
   const store = transaction.objectStore(recordsStore)
+  let integrityError: Error | undefined
   validRecords.forEach((record, index) => {
     const expected = items[index].expected
     const request = store.get(record.id)
     request.onsuccess = () => {
+      if (integrityError) return
       const current = request.result as StudyRecord | undefined
       const currentSig = current ? signature(current) : null
+      if (current && (isImmutableV3RecordId(current.id) || isImmutableV3RecordId(record.id))
+        && currentSig !== signature(record)) {
+        integrityError = new Error(`O registro v3 imutável ${record.id} diverge da versão remota; o dado local foi preservado e a sincronização foi interrompida.`)
+        try { transaction.abort() } catch { /* a transação já foi abortada */ }
+        return
+      }
       if (currentSig === expected) {
         store.put(record)
         outcomes.set(record.id, 'applied')
@@ -592,6 +613,11 @@ export async function applyIfUnchanged(
       try { transaction.abort() } catch { /* já finalizada */ }
     }
   })
-  await transactionComplete
+  try {
+    await transactionComplete
+  } catch (error) {
+    throw integrityError ?? error
+  }
+  if (integrityError) throw integrityError
   return outcomes
 }

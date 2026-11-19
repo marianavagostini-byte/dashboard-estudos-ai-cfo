@@ -12,7 +12,13 @@ const source = await readFile(new URL('../src/syncEngine.ts', import.meta.url), 
 const { outputText } = ts.transpileModule(source, {
   compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
 })
-const { runSync, recordSignature, stableStringify, parseServerTimestamp } = await import(`data:text/javascript;base64,${Buffer.from(outputText).toString('base64')}`)
+const studyDataSource = await readFile(new URL('../src/studyData.ts', import.meta.url), 'utf8')
+const { outputText: studyDataOutput } = ts.transpileModule(studyDataSource, {
+  compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+})
+const studyDataUrl = `data:text/javascript;base64,${Buffer.from(studyDataOutput).toString('base64')}`
+const syncModule = outputText.replace("from './studyData'", `from '${studyDataUrl}'`)
+const { runSync, recordSignature, stableStringify, parseServerTimestamp } = await import(`data:text/javascript;base64,${Buffer.from(syncModule).toString('base64')}`)
 
 const validate = (input) => {
   if (!input || typeof input.id !== 'string' || Number.isNaN(Date.parse(input.updatedAt))) throw new Error('inválido')
@@ -116,6 +122,45 @@ test('alteração no computador aparece no iPhone e vice-versa, sem duplicar', a
   assert.equal(server.rows.size, 2)
   assert.deepEqual(await sync(computer, server), { pulled: 0, pushed: 0, rejected: 0, held: [] }) // incremental
   assertConverged(server, [computer, iphone])
+})
+
+test('sincronização não envia alteração posterior de registro v3 imutável já sincronizado', async () => {
+  const server = createServer()
+  const report = {
+    id: 'gemini-report:00000000-0000-4000-8000-000000000001',
+    type: 'session', title: 'Relatório', data: { kind: 'studyReportV3', value: 'original' },
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const device = createDevice([report])
+  await sync(device, server)
+  const serverRecord = structuredClone(server.rows.get(`u1:${report.id}`).record)
+  device.records.set(report.id, {
+    ...report,
+    data: { ...report.data, value: 'alterado' },
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  })
+
+  await assert.rejects(sync(device, server), /registro v3 imutável.*nenhuma alteração foi enviada/)
+  assert.deepEqual(server.rows.get(`u1:${report.id}`).record, serverRecord)
+})
+
+test('sincronização bloqueia conflito de ID v3 já visto no servidor mesmo sem assinatura local anterior', async () => {
+  const server = createServer()
+  const canonical = {
+    id: 'topic-completion:web.javascript.basico:00000000-0000-4000-8000-000000000002',
+    type: 'session', title: 'Confirmação', data: { kind: 'topicCompletionConfirmation', value: 'original' },
+    createdAt: '2026-01-01T00:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z',
+  }
+  const originalDevice = createDevice([canonical])
+  await sync(originalDevice, server)
+  const conflict = createDevice([{
+    ...canonical,
+    data: { ...canonical.data, value: 'divergente' },
+    updatedAt: '2026-02-01T00:00:00.000Z',
+  }])
+
+  await assert.rejects(sync(conflict, server), /registro v3 imutável.*nenhuma alteração foi enviada/)
+  assert.deepEqual(server.rows.get(`u1:${canonical.id}`).record, canonical)
 })
 
 test('conflito concorrente: a edição com updatedAt mais recente prevalece nos dois dispositivos', async () => {

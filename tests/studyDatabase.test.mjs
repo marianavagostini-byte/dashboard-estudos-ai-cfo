@@ -37,7 +37,7 @@ const databaseUrl = await transpile('../src/studyDatabase.ts', [
   ['./studyTopicSession', topicSessionUrl],
   ['./studySession', studySessionUrl],
 ])
-const { importData, dbResetDatabase } = await import(databaseUrl)
+const { importData, applyIfUnchanged, dbResetDatabase } = await import(databaseUrl)
 const { previewBackupImport, validateBackup } = await import(studyDataUrl)
 
 const timestamp = '2026-01-01T12:00:00.000Z'
@@ -373,4 +373,47 @@ test('A2/A6: a prévia da mesclagem informa substituições e não promete ignor
 
   const replace = previewBackupImport(validateBackup(backupWith([fictitiousRecord('compartilhado')])), local, 'replace')
   assert.equal(replace.updated, 0, 'updated só se aplica à mesclagem')
+})
+
+test('importData merge não sobrescreve relatório, confirmação ou reparo v3 imutável', async () => {
+  const ids = [
+    'gemini-report:00000000-0000-4000-8000-000000000001',
+    'topic-completion:web.javascript.basico:00000000-0000-4000-8000-000000000002',
+    'topic-completion-repair:00000000-0000-4000-8000-000000000003',
+  ]
+  const local = ids.map((id) => fictitiousRecord(id, {
+    type: 'session',
+    data: { kind: 'registroV3', value: 'local' },
+  }))
+  const incoming = local.map((record) => ({
+    ...record,
+    title: 'Backup alterado',
+    data: { ...record.data, value: 'backup' },
+    updatedAt: laterTimestamp,
+  }))
+  const fixture = createFakeIndexedDb(local)
+  await withFakeIndexedDb(fixture, async () => {
+    const preview = previewBackupImport(validateBackup(backupWith(incoming)), local, 'merge')
+    assert.deepEqual([preview.imported, preview.updated, preview.ignored], [0, 0, ids.length])
+    assert.deepEqual(await settleWithin(importData(backupWith(incoming), 'merge')), { imported: 0, ignored: ids.length })
+  })
+  for (const record of local) assert.deepEqual(fixture.stores.records.get(record.id), record)
+})
+
+test('sincronização não aplica sobre registros locais v3 imutáveis uma versão remota divergente', async () => {
+  const local = fictitiousRecord('topic-completion:web.javascript.basico:00000000-0000-4000-8000-000000000004', {
+    type: 'session',
+    data: { kind: 'topicCompletion', value: 'local' },
+  })
+  const remote = { ...local, data: { ...local.data, value: 'remoto' }, updatedAt: laterTimestamp }
+  const fixture = createFakeIndexedDb([local])
+  await withFakeIndexedDb(fixture, async () => {
+    await assert.rejects(
+      applyIfUnchanged([{ record: remote, expected: JSON.stringify(local) }], JSON.stringify),
+      /registro v3 imutável.*foi preservado/,
+    )
+  })
+  assert.deepEqual(fixture.stores.records.get(local.id), local)
+  assert.ok(fixture.events.includes('abort'))
+  assert.ok(!fixture.events.includes('complete'))
 })

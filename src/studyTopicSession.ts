@@ -18,6 +18,9 @@ export interface TopicStudySession {
   notes: string[]
 }
 
+/** Status calculados a partir dos pré-requisitos; nunca são gravados como progresso. */
+export const derivedTopicStatuses: readonly TopicStatus[] = ['Bloqueado', 'Disponível']
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -72,6 +75,11 @@ export function validateTopicStudySession(input: unknown): TopicStudySession {
     if (resolved.subject.id !== subjectId) throw new Error(`${label}.subject_id não corresponde ao tópico informado.`)
     if (!topicStatuses.includes(value.expected_status as TopicStatus)) throw new Error(`${label}.expected_status não é um status válido.`)
     if (!topicStatuses.includes(value.proposed_status as TopicStatus)) throw new Error(`${label}.proposed_status não é um status válido.`)
+    // 'Bloqueado' e 'Disponível' são derivados dos pré-requisitos e nunca são gravados como progresso.
+    // Só são aceitos como proposta quando repetem o status esperado (sessão sem mudança no tópico).
+    if (derivedTopicStatuses.includes(value.proposed_status as TopicStatus) && value.proposed_status !== value.expected_status) {
+      throw new Error(`${label}.proposed_status “${value.proposed_status}” é calculado pelos pré-requisitos e não pode ser aplicado por importação; use “Em andamento”, “Concluído” ou repita o status esperado.`)
+    }
     const justification = nonEmpty(value.justification, `${label}.justification`)
     let exercise: TopicSessionUpdate['exercise'] = null
     if (value.exercise !== null) {
