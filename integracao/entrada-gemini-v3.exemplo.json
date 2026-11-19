@@ -1,0 +1,86 @@
+{
+  "schema_version": 3,
+  "report_id": "6f1c2a3b-4d5e-4f60-8a71-9b8c7d6e5f40",
+  "source": "gemini-pro",
+  "session": {
+    "started_at": "2026-11-16T19:00:00-03:00",
+    "ended_at": "2026-11-16T20:30:00-03:00",
+    "duration_minutes": 85
+  },
+  "studies": [
+    {
+      "subject_id": "web.fundamentos",
+      "topic_id": "web.fundamentos.http",
+      "subtopics": [
+        { "id": "web.fundamentos.http.1", "title": "métodos e semântica", "coverage": "praticado" },
+        { "id": "web.fundamentos.http.2", "title": "status codes", "coverage": "praticado" },
+        { "id": "web.fundamentos.http.3", "title": "headers, corpo e cache", "coverage": "explicado" }
+      ],
+      "content_studied": [
+        "Diferença entre GET, POST, PUT, PATCH e DELETE",
+        "Famílias de status code (2xx, 3xx, 4xx, 5xx)",
+        "Cabeçalhos Cache-Control e Content-Type"
+      ],
+      "consolidated": ["Escolher o método HTTP adequado para cada operação"],
+      "difficulties": ["Confundiu 401 com 403"],
+      "exercises": [
+        {
+          "id": "metodos_crud",
+          "description": "Indicar o método HTTP correto para cinco operações de uma API de tarefas.",
+          "attempted": true,
+          "result": "acertou",
+          "help_level": "Independente",
+          "kind": "exercicio",
+          "subtopics": ["web.fundamentos.http.1"],
+          "criteria": [],
+          "notes": null
+        },
+        {
+          "id": "status_auth",
+          "description": "Escolher o status code para requisição sem login e para usuário sem permissão.",
+          "attempted": true,
+          "result": "errou",
+          "help_level": "Dica leve",
+          "kind": "exercicio",
+          "subtopics": ["web.fundamentos.http.2"],
+          "criteria": [],
+          "notes": "Trocou 401 por 403."
+        },
+        {
+          "id": "cache_headers",
+          "description": "Ler uma resposta e explicar o efeito do Cache-Control: no-store.",
+          "attempted": true,
+          "result": "acertou",
+          "help_level": "Independente",
+          "kind": "exercicio",
+          "subtopics": ["web.fundamentos.http.3"],
+          "criteria": [],
+          "notes": null
+        }
+      ],
+      "demonstrations": [
+        {
+          "type": "explicacao",
+          "description": "Explicou com as próprias palavras por que GET não deve alterar dados no servidor.",
+          "subtopics": ["web.fundamentos.http.1"],
+          "criteria": [],
+          "integrated": false
+        },
+        {
+          "type": "aplicacao",
+          "description": "Desenhou as rotas de uma API de tarefas escolhendo método e status de cada resposta.",
+          "subtopics": ["web.fundamentos.http.1", "web.fundamentos.http.2"],
+          "criteria": [],
+          "integrated": false
+        }
+      ],
+      "suggested_status": "Em andamento",
+      "justification": "Bom domínio de métodos; status de autenticação ainda precisa de nova demonstração."
+    }
+  ],
+  "next_step": {
+    "topic_id": "web.fundamentos.http",
+    "description": "Refazer exercícios de 401 e 403 e praticar cabeçalhos de cache."
+  },
+  "notes": ["Exemplo fictício para documentação e testes."]
+}

@@ -1,0 +1,112 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://dashboard-estudos.local/schemas/study-report-v3.schema.json",
+  "title": "Relatório diário de estudo (v3)",
+  "description": "Relatório gerado por um assistente (ex.: Gemini) com evidências de estudo. Regras que dependem do catálogo (IDs de tópicos, subtópicos e critérios, títulos) e da coerência entre campos são verificadas pelo validador do Dashboard (src/studyReport.ts).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "report_id", "source", "session", "studies", "next_step", "notes"],
+  "properties": {
+    "schema_version": { "const": 3 },
+    "report_id": { "type": "string", "format": "uuid" },
+    "source": { "type": "string", "minLength": 1, "maxLength": 100 },
+    "session": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["started_at", "ended_at", "duration_minutes"],
+      "properties": {
+        "started_at": { "type": "string", "format": "date-time", "description": "ISO 8601 com fuso explícito." },
+        "ended_at": { "type": "string", "format": "date-time", "description": "Posterior a started_at; não pode estar no futuro." },
+        "duration_minutes": { "type": "integer", "minimum": 1, "maximum": 720, "description": "Tempo efetivo; não pode exceder o intervalo início–fim." }
+      }
+    },
+    "studies": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["subject_id", "topic_id", "subtopics", "content_studied", "consolidated", "difficulties", "exercises", "demonstrations", "suggested_status", "justification"],
+        "properties": {
+          "subject_id": { "type": "string", "minLength": 1 },
+          "topic_id": { "type": "string", "minLength": 1, "description": "Tópicos não podem se repetir no mesmo relatório." },
+          "subtopics": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "title", "coverage"],
+              "properties": {
+                "id": { "type": "string", "minLength": 1 },
+                "title": { "type": "string", "minLength": 1, "description": "Deve corresponder ao título do catálogo." },
+                "coverage": { "enum": ["explicado", "praticado", "revisado"], "description": "Cobertura não comprova domínio; \"revisado\" marca sessão de revisão." }
+              }
+            }
+          },
+          "content_studied": { "$ref": "#/$defs/textList" },
+          "consolidated": { "$ref": "#/$defs/textList" },
+          "difficulties": { "$ref": "#/$defs/textList" },
+          "exercises": {
+            "type": "array",
+            "maxItems": 30,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "description", "attempted", "result", "help_level", "kind", "subtopics", "criteria", "notes"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$", "description": "Único no relatório." },
+                "description": { "type": "string", "minLength": 1, "maxLength": 1000 },
+                "attempted": { "type": "boolean" },
+                "result": { "enum": ["acertou", "parcial", "errou", "nao_tentado"], "description": "\"nao_tentado\" se e somente se attempted = false." },
+                "help_level": { "enum": ["Independente", "Dica leve", "Orientação guiada", "Apoio completo", null], "description": "Obrigatório quando attempted = true; null caso contrário." },
+                "kind": { "enum": ["exercicio", "tarefa_integrada"], "description": "Exercício comum cobre até 2 subtópicos; tarefa integrada cobre pelo menos 2." },
+                "subtopics": { "type": "array", "$ref": "#/$defs/idList", "minItems": 1 },
+                "criteria": { "$ref": "#/$defs/idList", "description": "IDs de critérios oficiais (<topicId>#cN) ou específicos." },
+                "notes": { "type": ["string", "null"], "maxLength": 500 }
+              }
+            }
+          },
+          "demonstrations": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["type", "description", "subtopics", "criteria", "integrated"],
+              "properties": {
+                "type": { "enum": ["explicacao", "aplicacao"] },
+                "description": { "type": "string", "minLength": 40, "maxLength": 1000 },
+                "subtopics": { "type": "array", "$ref": "#/$defs/idList", "minItems": 1 },
+                "criteria": { "$ref": "#/$defs/idList" },
+                "integrated": { "type": "boolean", "description": "Só pode ser true em aplicações." }
+              }
+            }
+          },
+          "suggested_status": { "enum": ["manter", "Em andamento", "Concluído"], "description": "Apenas sugestão; o Dashboard decide e a conclusão exige confirmação da usuária." },
+          "justification": { "type": "string", "minLength": 1, "maxLength": 1000 }
+        }
+      }
+    },
+    "next_step": {
+      "oneOf": [
+        { "type": "null" },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["topic_id", "description"],
+          "properties": {
+            "topic_id": { "type": "string", "minLength": 1 },
+            "description": { "type": "string", "minLength": 1, "maxLength": 1000 }
+          }
+        }
+      ]
+    },
+    "notes": { "$ref": "#/$defs/textList" }
+  },
+  "$defs": {
+    "textList": { "type": "array", "maxItems": 30, "items": { "type": "string", "minLength": 1, "maxLength": 500 } },
+    "idList": { "type": "array", "uniqueItems": true, "items": { "type": "string", "minLength": 1, "maxLength": 200 } }
+  }
+}

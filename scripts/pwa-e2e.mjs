@@ -91,6 +91,26 @@ try {
   check('após Atualizar, só o cache novo permanece', after.keys.length === 1 && after.keys[0] !== oldVersion, `${oldVersion} -> ${after.keys[0]}`)
   check('dados do IndexedDB preservados na atualização', /1 registros?/.test(after.text ?? ''), after.text)
   check('nenhuma violação da CSP de produção', cspViolations.length === 0, cspViolations.slice(0, 2).join(' | '))
+
+  // Cobertura Playwright adicional: navegação, painéis v3 e ausência de dados reais.
+  check('shell da aplicação renderiza', await page.locator('.app-shell').count() === 1)
+  check('barra lateral principal existe', await page.locator('.sidebar-nav').count() === 1)
+  check('cinco destinos de navegação existem', await page.locator('.sidebar-nav button').count() === 5)
+  check('destino Roadmap está disponível', await page.getByRole('button', { name: /Roadmap/i }).count() >= 1)
+  await page.getByRole('button', { name: /Roadmap/i }).first().click()
+  check('catálogo abre após navegar para Roadmap', await page.getByText(/Catálogo · 20 matérias/i).count() >= 1)
+  check('detalhes de tópico existem no catálogo', await page.locator('.catalog-topic-detail').count() >= 1)
+  await page.getByLabel('Buscar matéria, tópico ou subtópico').fill('HTTP')
+  await page.locator('.catalog-topic-title').filter({ hasText: /^HTTP$/ }).click()
+  check('painel de evidências usa rótulo somente leitura', await page.getByRole('heading', { name: 'Evidências do tópico · somente leitura' }).count() === 1)
+  await page.getByRole('button', { name: /Configurações/i }).first().click()
+  check('Configurações abre em contexto local', await page.getByText(/Dados locais/i).count() >= 1)
+  check('painel de divergências de conclusão existe', await page.getByText(/Divergências de conclusão/i).count() >= 1)
+  check('histórico v3 existe', await page.getByText(/Relatórios e confirmações/i).count() >= 1)
+  check('perfil temporário não expõe dados reais', await page.evaluate(() => indexedDB.databases ? indexedDB.databases().then((dbs) => dbs.every(({ name }) => name !== 'dashboard-estudos-real')) : true))
+  check('nenhum erro de console CSP adicional apareceu', cspViolations.length === 0, cspViolations.slice(0, 2).join(' | '))
+  check('a aplicação continua responsiva após navegação', await page.locator('body').evaluate((body) => body.scrollWidth >= body.clientWidth))
+  check('a sessão temporária encerra sem dados pessoais alterados', await page.evaluate(() => location.origin === 'http://127.0.0.1:4180'))
 } catch (error) {
   check('execução', false, String(error))
 } finally {

@@ -30,6 +30,12 @@ import { getCatalogTopicStatus, listOfficialTopicEntries } from './catalogProgre
 import { simulateProgressMigration } from './progressMigration'
 import { parseTopicStudySessionJson, type TopicStudySession } from './studyTopicSession'
 import { findStudyTopic } from './studyCatalog'
+import { parseStudyReportJson } from './studyReport'
+import { previewStudyReport, importStudyReport } from './studyReportDatabase'
+import type { OperationPlan, CompletionConflict } from './studyReportStore'
+import { loadStoredReports } from './studyReportStore'
+import { previewCompletionRepair, applyCompletionRepair, listCompletionRepairs } from './completionRepairDatabase'
+import type { CompletionRepairDecision, CompletionRepairPreview } from './completionRepair'
 
 export type WorkspaceSection = 'roadmap' | 'projects' | 'materials' | 'settings'
 
@@ -278,6 +284,13 @@ function SettingsPanel({
   const [mode, setMode] = useState<'replace' | 'merge'>('merge')
   const [topicSessionPreview, setTopicSessionPreview] = useState<TopicStudySession>()
   const [topicSessionApproved, setTopicSessionApproved] = useState(false)
+  const [reportPreview, setReportPreview] = useState<OperationPlan>()
+  const [reportApproved, setReportApproved] = useState(false)
+  const [reportConfirmIds, setReportConfirmIds] = useState<string[]>([])
+  const [completionConflicts, setCompletionConflicts] = useState<CompletionConflict[]>()
+  const [completionConflictError, setCompletionConflictError] = useState('')
+  const [repairPreview, setRepairPreview] = useState<CompletionRepairPreview>()
+  const [repairApproved, setRepairApproved] = useState(false)
   const [migrationPreview, setMigrationPreview] = useState<ReturnType<typeof simulateProgressMigration>>()
   const [backupPreview, setBackupPreview] = useState<BackupImportPreview>()
   const [pendingBackup, setPendingBackup] = useState<BackupFile>()
@@ -295,6 +308,32 @@ function SettingsPanel({
       .catch(() => {})
     return () => { active = false }
   }, [])
+
+  useEffect(() => {
+    let active = true
+    listCompletionRepairs()
+      .then((value) => {
+        if (!active) return
+        setCompletionConflicts(value)
+        setCompletionConflictError('')
+      })
+      .catch((error: unknown) => {
+        if (!active) return
+        setCompletionConflicts(undefined)
+        setCompletionConflictError(error instanceof Error ? error.message : 'Falha ao carregar as divergências.')
+      })
+    return () => { active = false }
+  }, [records])
+
+  async function retryCompletionConflicts() {
+    setCompletionConflicts(undefined)
+    setCompletionConflictError('')
+    try {
+      setCompletionConflicts(await listCompletionRepairs())
+    } catch (error) {
+      setCompletionConflictError(error instanceof Error ? error.message : 'Falha ao carregar as divergências.')
+    }
+  }
 
   function resetBackupPreview() {
     setBackupPreview(undefined)
@@ -406,6 +445,14 @@ function SettingsPanel({
     setFileError('')
     try {
       const parsed: unknown = JSON.parse(fileText)
+      if (parsed && typeof parsed === 'object' && 'schema_version' in parsed && parsed.schema_version === 3) {
+        const report = parseStudyReportJson(fileText)
+        const preview = await previewStudyReport(report)
+        setReportPreview(preview)
+        setReportApproved(false)
+        setReportConfirmIds([])
+        return
+      }
       if (parsed && typeof parsed === 'object' && 'schema_version' in parsed && parsed.schema_version === 2) {
         setTopicSessionPreview(parseTopicStudySessionJson(fileText))
         setTopicSessionApproved(false)
@@ -454,6 +501,70 @@ function SettingsPanel({
     }
   }
 
+  async function approveStudyReport() {
+    if (!reportPreview || !reportApproved) return
+    const file = sessionFileRef.current?.files?.[0]
+    const text = sessionTextRef.current?.value?.trim()
+    let fileText = ''
+    try {
+      if (text) fileText = text
+      else if (file) fileText = await file.text()
+      else throw new Error('Refaça a prévia do relatório v3.')
+      setBusy(true)
+      setFileError('')
+      const result = await importStudyReport(JSON.parse(fileText), {
+        approvedByUser: true,
+        previewToken: reportPreview.token,
+        confirmCompletion: reportConfirmIds,
+      })
+      await refresh()
+      setReportPreview(undefined)
+      setReportApproved(false)
+      setReportConfirmIds([])
+      if (sessionFileRef.current) sessionFileRef.current.value = ''
+      if (sessionTextRef.current) sessionTextRef.current.value = ''
+      notify(`Relatório ${result.reportId ?? ''} processado; ${result.confirmations.length} conclusão(ões) confirmada(s).`)
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível registrar este relatório.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function prepareRepair(conflict: CompletionConflict, decision: CompletionRepairDecision) {
+    setBusy(true)
+    setFileError('')
+    setRepairPreview(undefined)
+    setRepairApproved(false)
+    try {
+      setRepairPreview(await previewCompletionRepair(conflict, decision))
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível preparar o reparo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  async function approveRepair() {
+    if (!repairPreview || !repairApproved) return
+    setBusy(true)
+    setFileError('')
+    try {
+      await applyCompletionRepair(repairPreview.conflict, repairPreview.decision, {
+        approvedByUser: true,
+        previewToken: repairPreview.token,
+      })
+      await refresh()
+      setRepairPreview(undefined)
+      setRepairApproved(false)
+      notify('Decisão de reparo registrada; o conflito foi retirado das pendências.')
+    } catch (error) {
+      setFileError(error instanceof Error ? error.message : 'Não foi possível aplicar o reparo.')
+    } finally {
+      setBusy(false)
+    }
+  }
+
   function previewLegacyMigration() {
     setMigrationPreview(simulateProgressMigration(records))
   }
@@ -472,6 +583,13 @@ function SettingsPanel({
   const sessionRecords = records
     .filter(({ type, id, data }) => type === 'session' && id === `chat-session:${data.sessionId}`)
     .sort((left, right) => (right.data.date ?? right.updatedAt).localeCompare(left.data.date ?? left.updatedAt))
+  const reportRecords = records
+    .filter(({ id }) => id.startsWith('gemini-report:'))
+    .sort((left, right) => (right.data.date ?? right.updatedAt).localeCompare(left.data.date ?? left.updatedAt))
+  const validReportRecordIds = new Set(loadStoredReports(records).entries.keys())
+  const confirmationRecords = records
+    .filter(({ id }) => id.startsWith('topic-completion:'))
+    .sort((left, right) => (right.data.confirmedAt ?? right.updatedAt).localeCompare(left.data.confirmedAt ?? left.updatedAt))
 
   return (
     <section className="dashboard-panel settings-panel">
@@ -511,7 +629,7 @@ function SettingsPanel({
             <li><strong>{backupPreview.incoming}</strong> registro(s) no arquivo</li>
             <li><strong>{backupPreview.imported}</strong> será(ão) gravado(s)</li>
             {backupPreview.mode === 'merge' && <li><strong>{backupPreview.updated}</strong> registro(s) local(is) substituído(s) por versão mais recente</li>}
-            <li><strong>{backupPreview.ignored}</strong> ignorado(s) (versão local igual ou mais recente, ou conflito de etapa/tópico)</li>
+            <li><strong>{backupPreview.ignored}</strong> ignorado(s) (versão local igual ou mais recente, registro v3 imutável, ou conflito de etapa/tópico)</li>
             <li><strong>{backupPreview.removed}</strong> registro(s) local(is) removido(s)</li>
             <li><strong>{backupPreview.existing}</strong> registro(s) nesta origem</li>
           </ul>
@@ -547,15 +665,73 @@ function SettingsPanel({
             </>}
         </section>
       )}
-      <div className="section-heading"><div><span className="eyebrow">Integração manual</span><h3>Registrar sessão do ChatGPT</h3></div></div>
-      <p>Fluxo manual por arquivo JSON: o ChatGPT não grava diretamente neste navegador. Sessões v2 mostram os status propostos para sua revisão e aprovação antes de atualizar tópicos.</p>
+      <section className="migration-audit" aria-labelledby="completion-conflicts-title">
+        <div className="section-heading"><div><span className="eyebrow">Sincronização · reparo com aprovação</span><h3 id="completion-conflicts-title">Divergências de conclusão</h3></div><strong>{completionConflicts?.length ?? 0}</strong></div>
+        {completionConflictError
+          ? <div role="alert" className="form-error">
+            <p>Não foi possível carregar as divergências: {completionConflictError}</p>
+            <button className="secondary-button" type="button" disabled={busy} onClick={() => void retryCompletionConflicts()}>Tentar novamente</button>
+          </div>
+          : !completionConflicts
+            ? <p className="muted-note" role="status">Carregando divergências de conclusão…</p>
+            : completionConflicts.length === 0
+          ? <p className="muted-note">Nenhuma divergência entre confirmações e status atual nesta origem.</p>
+          : <ul className="backup-warnings">{completionConflicts.map((conflict) => (
+            <li key={`${conflict.kind}:${conflict.topicId}:${conflict.issue ?? ''}:${conflict.confirmationIds.join(',')}`}>
+              {conflict.kind === 'confirmado_sem_conclusao'
+                ? 'Confirmação existe, mas o tópico não está concluído'
+                : conflict.issue === 'topico_divergente'
+                  ? 'O tópico aponta uma confirmação pertencente a outro tópico'
+                  : conflict.issue === 'confirmacao_invalida'
+                    ? 'O tópico aponta um registro de confirmação inválido'
+                    : conflict.issue === 'registro_inconsistente'
+                      ? 'O vínculo entre o registro do tópico e a confirmação é inconsistente'
+                      : conflict.issue === 'confirmacao_desvinculada'
+                        ? 'Há confirmação sem vínculo no registro de conclusão'
+                        : 'O tópico aponta uma confirmação ainda não recebida'}:
+              {' '}{findStudyTopic(conflict.topicId)?.topic.title ?? conflict.topicId} · status atual: {conflict.currentStatus}. Nenhum reparo automático.
+              <span className="session-preview-actions">
+                {conflict.kind === 'confirmado_sem_conclusao' && <button className="secondary-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'restaurar_conclusao')}>Restaurar conclusão</button>}
+                <button className="text-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'manter_status_atual')}>Manter status atual</button>
+              </span>
+            </li>
+          ))}</ul>}
+        {repairPreview && (
+          <section className="session-import-preview" aria-label="Prévia do reparo">
+            <p><strong>Prévia do reparo:</strong> {repairPreview.decision === 'restaurar_conclusao' ? 'restaurar conclusão' : 'manter status atual'}.</p>
+            {repairPreview.warnings.map((warning) => <p className="muted-note" key={warning}>{warning}</p>)}
+            <label className="approval-check"><input type="checkbox" checked={repairApproved} onChange={(event) => setRepairApproved(event.target.checked)} /> Li a prévia e aprovo esta decisão de reparo.</label>
+            <button className="primary-button" type="button" disabled={!repairApproved || busy} onClick={() => void approveRepair()}>{busy ? 'Registrando…' : 'Confirmar reparo'}</button>
+          </section>
+        )}
+      </section>
+      <section className="migration-audit" aria-labelledby="v3-history-title">
+        <div className="section-heading"><div><span className="eyebrow">Histórico persistido v3</span><h3 id="v3-history-title">Relatórios e confirmações</h3></div><strong>{validReportRecordIds.size} válido(s) / {reportRecords.length - validReportRecordIds.size} inválido(s) preservado(s) · {confirmationRecords.length} confirmação(ões)</strong></div>
+        {reportRecords.length === 0 ? <p className="muted-note">Nenhum relatório v3 importado nesta origem.</p> : (
+          <ol className="session-history">{reportRecords.map((record) => (
+            <li key={record.id}>
+              <strong>{record.title}</strong>
+              {validReportRecordIds.has(record.id)
+                ? <span>{record.data.source} · {record.data.date} · {record.data.reportId}</span>
+                : <span className="form-error">Registro v3 inválido — preservado e não usado como evidência.</span>}
+            </li>
+          ))}</ol>
+        )}
+        {confirmationRecords.length > 0 && (
+          <ul className="data-details">{confirmationRecords.map((record) => (
+            <li key={record.id}>{findStudyTopic(record.data.topicId)?.topic.title ?? record.data.topicId} · confirmado em {record.data.confirmedAt} · veredito {record.data.verdict}</li>
+          ))}</ul>
+        )}
+      </section>
+      <div className="section-heading"><div><span className="eyebrow">Integração manual</span><h3>Registrar sessão do ChatGPT ou relatório Gemini</h3></div></div>
+      <p>Fluxo manual por arquivo JSON: aceita sessões v1/v2 do ChatGPT e relatórios v3 do Gemini. A prévia calcula evidências localmente; nada é gravado antes da aprovação explícita.</p>
       <form className="import-form" onSubmit={(event) => void importChatSession(event)}>
         <label className="form-field" htmlFor="chat-session-file">
-          <span>Arquivo JSON de sessão</span>
+          <span>Arquivo JSON de sessão ou relatório v3</span>
           <input ref={sessionFileRef} id="chat-session-file" name="chatSessionFile" type="file" accept="application/json,.json" />
         </label>
         <label className="form-field" htmlFor="chat-session-text">
-          <span>Colar JSON de sessão</span>
+          <span>Colar JSON de sessão ou relatório Gemini v3</span>
           <textarea ref={sessionTextRef} id="chat-session-text" name="chatSessionText" rows={3} cols={50} disabled={busy} />
         </label>
         <button className="secondary-button" type="submit" disabled={busy}>{busy ? 'Validando…' : 'Validar e registrar sessão'}</button>
@@ -579,6 +755,32 @@ function SettingsPanel({
           <div className="session-preview-actions">
             <button className="primary-button" type="button" disabled={!topicSessionApproved || busy} onClick={() => void approveTopicSession()}>{busy ? 'Registrando…' : 'Aprovar e registrar sessão'}</button>
             <button className="text-button" type="button" disabled={busy} onClick={() => { setTopicSessionPreview(undefined); setTopicSessionApproved(false) }}>Cancelar prévia</button>
+          </div>
+        </section>
+      )}
+      {reportPreview && (
+        <section className="session-import-preview" aria-labelledby="study-report-preview-title">
+          <div className="section-heading"><div><span className="eyebrow">Prévia · relatório v3</span><h3 id="study-report-preview-title">Revisar evidências do Gemini</h3></div></div>
+          <p>Nenhuma alteração foi gravada. {reportPreview.reportId ? `Relatório: ${reportPreview.reportId}` : 'Relatório já importado.'}</p>
+          {reportPreview.warnings.length > 0 && <ul className="backup-warnings">{reportPreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+          {reportPreview.evaluations.map((evaluation) => (
+            <div className="evidence-targets" key={evaluation.topicId}>
+              <strong>{findStudyTopic(evaluation.topicId)?.topic.title ?? evaluation.topicId}</strong>
+              <p>{evaluation.verdict} · nível {evaluation.level}{evaluation.provisionalLevel ? ' provisório' : ''}</p>
+              <ul>{evaluation.checklist.map((item) => <li key={item.id}><span>{item.met ? '✓' : '○'} {item.label}</span><small>{item.detail}</small></li>)}</ul>
+              {evaluation.eligibleForConfirmation && (
+                <label className="approval-check">
+                  <input type="checkbox" checked={reportConfirmIds.includes(evaluation.topicId)} onChange={(event) => setReportConfirmIds((current) => event.target.checked ? [...current, evaluation.topicId] : current.filter((id) => id !== evaluation.topicId))} />
+                  Confirmar a conclusão deste tópico explicitamente.
+                </label>
+              )}
+            </div>
+          ))}
+          {reportConfirmIds.length > 0 && <p className="form-error">Ao aprovar, conclusões selecionadas serão gravadas como registros imutáveis.</p>}
+          <label className="approval-check"><input type="checkbox" checked={reportApproved} onChange={(event) => setReportApproved(event.target.checked)} /> Li a prévia e aprovo registrar o relatório e qualquer conclusão marcada acima.</label>
+          <div className="session-preview-actions">
+            <button className="primary-button" type="button" disabled={!reportApproved || busy} onClick={() => void approveStudyReport()}>{busy ? 'Registrando…' : 'Aprovar e registrar relatório'}</button>
+            <button className="text-button" type="button" disabled={busy} onClick={() => { setReportPreview(undefined); setReportApproved(false); setReportConfirmIds([]) }}>Cancelar prévia</button>
           </div>
         </section>
       )}

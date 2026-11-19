@@ -703,6 +703,35 @@ test('validates fictitious records before writing and rejects duplicate or malfo
   }
 })
 
+test('gravações e remoções genéricas preservam registros v3 imutáveis', async () => {
+  const immutableRecords = [
+    'gemini-report:synthetic',
+    'topic-completion:web.javascript.basico:synthetic',
+    'topic-completion-repair:synthetic',
+  ].map((id) => ({
+    id,
+    type: 'session',
+    title: `Registro sintético ${id}`,
+    data: { kind: 'synthetic-v3' },
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }))
+  const fixture = createFakeIndexedDb(immutableRecords, undefined)
+  const originalIndexedDb = globalThis.indexedDB
+  globalThis.indexedDB = fixture.indexedDB
+
+  try {
+    const changedReport = { ...immutableRecords[0], title: 'Tentativa de alteração' }
+    await assert.rejects(saveRecord(changedReport), /v3 imutáveis/)
+    await assert.rejects(saveRecords([{ ...immutableRecords[1], data: { kind: 'alterado' } }]), /v3 imutáveis/)
+    await assert.rejects(removeRecords(immutableRecords.map(({ id }) => id)), /v3 imutáveis/)
+    assert.deepEqual([...fixture.records.values()], immutableRecords)
+  } finally {
+    if (originalIndexedDb === undefined) delete globalThis.indexedDB
+    else globalThis.indexedDB = originalIndexedDb
+  }
+})
+
 test('validates the session contract against roadmap IDs, timezone and explicit progress confirmation', async () => {
   const example = JSON.parse(await readFile(
     new URL('../integracao/entrada-chatgpt.exemplo.json', import.meta.url),
@@ -1193,6 +1222,33 @@ test('previews backup replacement and merge before writing, flagging empty, part
   assert.ok(emptyMerge.warnings.some((warning) => /não altera nada/i.test(warning)))
 })
 
+test('mesclagem de backup preserva registros v3 imutáveis com mesmo ID mesmo que o backup seja mais recente', () => {
+  const ids = [
+    'gemini-report:00000000-0000-4000-8000-000000000001',
+    'topic-completion:web.javascript.basico:00000000-0000-4000-8000-000000000002',
+    'topic-completion-repair:00000000-0000-4000-8000-000000000003',
+  ]
+  const localRecords = ids.map((id) => ({
+    ...record,
+    id,
+    type: 'session',
+    title: 'Registro v3',
+    data: { kind: 'registroV3', value: 'local' },
+    updatedAt: timestamp,
+  }))
+  const incomingRecords = localRecords.map((item) => ({
+    ...item,
+    title: 'Versão alterada',
+    data: { ...item.data, value: 'backup' },
+    updatedAt: '2026-02-01T12:00:00.000Z',
+  }))
+  const preview = previewBackupImport(backup({ records: incomingRecords }), localRecords, 'merge')
+  assert.equal(preview.imported, 0)
+  assert.equal(preview.updated, 0)
+  assert.equal(preview.ignored, ids.length)
+  assert.ok(preview.warnings.some((warning) => /v3 imutável/i.test(warning)))
+})
+
 test('simulates legacy reconciliation without altering any old, unknown or personal progress record', async () => {
   const oldCompleted = {
     id: 'roadmap-stage:fundamentos-compreender', type: 'roadmapStage', title: 'Registro legado',
@@ -1266,6 +1322,56 @@ test('v2 session import requires approval, is idempotent and writes history with
     if (originalIndexedDb === undefined) delete globalThis.indexedDB
     else globalThis.indexedDB = originalIndexedDb
   }
+})
+
+test('v2 validator rejects derived statuses that would change a topic but accepts no-change entries', async () => {
+  const example = JSON.parse(await readFile(new URL('../integracao/entrada-chatgpt-v2.exemplo.json', import.meta.url), 'utf8'))
+  const withUpdate = (update) => ({ ...example, topic_updates: [{ ...example.topic_updates[0], ...update }] })
+  assert.throws(() => validateTopicStudySession(withUpdate({ expected_status: 'Em andamento', proposed_status: 'Disponível' })), /calculado pelos pré-requisitos/)
+  assert.throws(() => validateTopicStudySession(withUpdate({ expected_status: 'Concluído', proposed_status: 'Bloqueado' })), /calculado pelos pré-requisitos/)
+  assert.throws(() => validateTopicStudySession(withUpdate({ expected_status: 'Disponível', proposed_status: 'Bloqueado' })), /calculado pelos pré-requisitos/)
+  assert.equal(validateTopicStudySession(withUpdate({ expected_status: 'Disponível', proposed_status: 'Disponível' })).topic_updates[0].proposed_status, 'Disponível')
+  assert.equal(validateTopicStudySession(withUpdate({ expected_status: 'Bloqueado', proposed_status: 'Bloqueado' })).topic_updates[0].proposed_status, 'Bloqueado')
+  assert.equal(validateTopicStudySession(withUpdate({ expected_status: 'Disponível', proposed_status: 'Em andamento' })).topic_updates[0].proposed_status, 'Em andamento')
+})
+
+test('v2 import records a no-change session without writing a derived status to the topic', async () => {
+  const example = JSON.parse(await readFile(new URL('../integracao/entrada-chatgpt-v2.exemplo.json', import.meta.url), 'utf8'))
+  const noChange = {
+    ...example,
+    session_id: '423e4567-e89b-42d3-a456-426614174000',
+    topic_updates: [{ ...example.topic_updates[0], expected_status: 'Disponível', proposed_status: 'Disponível' }],
+  }
+  const originalIndexedDb = globalThis.indexedDB
+  const fixture = createFakeIndexedDb([], undefined)
+  globalThis.indexedDB = fixture.indexedDB
+  topicSessionDatabaseApi.dbResetDatabase()
+  try {
+    const result = await importTopicStudySession(noChange, true)
+    assert.deepEqual(result, { sessionId: noChange.session_id, updatedStages: 0 })
+    assert.equal(fixture.records.size, 1)
+    assert.ok(fixture.records.has(`chat-session:${noChange.session_id}`))
+    assert.equal(fixture.records.has('roadmap-topic:fundamentos.python.sintaxe'), false)
+    assert.equal(getCatalogTopicStatus('fundamentos.python.sintaxe', [...fixture.records.values()]), 'Disponível')
+
+    const realChange = { ...example, session_id: '523e4567-e89b-42d3-a456-426614174000' }
+    assert.deepEqual(await importTopicStudySession(realChange, true), { sessionId: realChange.session_id, updatedStages: 1 })
+    const topicRecord = fixture.records.get('roadmap-topic:fundamentos.python.sintaxe')
+    assert.equal(topicRecord.data.status, 'Em andamento')
+    assert.deepEqual(JSON.parse(topicRecord.data.statusHistory).map(({ status }) => status), ['Em andamento'])
+  } finally {
+    topicSessionDatabaseApi.dbResetDatabase()
+    if (originalIndexedDb === undefined) delete globalThis.indexedDB
+    else globalThis.indexedDB = originalIndexedDb
+  }
+})
+
+test('App uses the derived catalog status rule shared by the catalog and the importer', async () => {
+  const source = await readFile(new URL('../src/App.tsx', import.meta.url), 'utf8')
+  const imports = [...source.matchAll(/import\s*\{([^}]*)\}\s*from\s*'([^']+)'/g)]
+    .filter(([, names]) => /\bgetCatalogTopicStatus\b/.test(names))
+    .map(([, , from]) => from)
+  assert.deepEqual(imports, ['./catalogProgress'])
 })
 
 test('v1 backup round-trip preserves legacy, new topic records, unknown records and settings', () => {

@@ -517,6 +517,12 @@ export function isRecordType(value: unknown): value is RecordType {
   return typeof value === 'string' && recordTypes.includes(value as RecordType)
 }
 
+export function isImmutableV3RecordId(id: string): boolean {
+  return id.startsWith('gemini-report:')
+    || id.startsWith('topic-completion:')
+    || id.startsWith('topic-completion-repair:')
+}
+
 export function validateStudyRecords(input: unknown): StudyRecord[] {
   if (!Array.isArray(input)) throw new Error('A lista de registros não é válida.')
 
@@ -676,15 +682,17 @@ export interface BackupMergePlan {
   added: StudyRecord[]
   /** Registros que substituem o local com o mesmo ID por serem estritamente mais recentes. */
   updated: StudyRecord[]
-  /** Registros não gravados: versão local igual ou mais recente, data inválida ou etapa/tópico de outro registro. */
+  /** IDs v3 imutáveis existentes são preservados mesmo quando o backup tem timestamp mais recente. */
+  protectedImmutable: StudyRecord[]
+  /** Registros não gravados: versão local igual ou mais recente, imutável ou etapa/tópico de outro registro. */
   ignored: StudyRecord[]
 }
 
 /**
  * Fonte única da regra de mesclagem, usada pela prévia e pela gravação.
- * Regra: o registro mais recente prevalece. Um registro do backup só substitui o local
- * com o mesmo ID quando o seu `updatedAt` é estritamente posterior (comparação numérica,
- * independente de fuso) e a etapa/tópico não pertence a outro registro local.
+ * Regra: o registro mais recente prevalece, exceto registros v3 imutáveis. Um registro do
+ * backup só substitui o local com o mesmo ID quando o seu `updatedAt` é estritamente
+ * posterior (comparação numérica, independente de fuso) e a etapa/tópico não pertence a outro registro local.
  */
 export function planBackupMerge(
   records: readonly StudyRecord[],
@@ -698,7 +706,7 @@ export function planBackupMerge(
     if (record.data.stageId) stageOwner.set(record.data.stageId, record.id)
     if (record.data.topicId) topicOwner.set(record.data.topicId, record.id)
   }
-  const plan: BackupMergePlan = { added: [], updated: [], ignored: [] }
+  const plan: BackupMergePlan = { added: [], updated: [], protectedImmutable: [], ignored: [] }
   for (const record of records) {
     const isStage = record.type === 'roadmapStage'
     const stageHolder = isStage && record.data.stageId ? stageOwner.get(record.data.stageId) : undefined
@@ -709,6 +717,11 @@ export function planBackupMerge(
     if (!local) {
       if (heldByOther) plan.ignored.push(record)
       else plan.added.push(record)
+      continue
+    }
+    if (isImmutableV3RecordId(local.id) || isImmutableV3RecordId(record.id)) {
+      plan.protectedImmutable.push(record)
+      plan.ignored.push(record)
       continue
     }
     const incomingTime = parseTimestamp(record.updatedAt)
@@ -765,8 +778,11 @@ export function previewBackupImport(
   if (plan && plan.updated.length > 0) {
     warnings.push(`${plan.updated.length} registro(s) local(is) serão substituídos pela versão do backup, que é mais recente.`)
   }
+  if (plan && plan.protectedImmutable.length > 0) {
+    warnings.push(`${plan.protectedImmutable.length} relatório(s), confirmação(ões) ou decisão(ões) v3 imutável(is) existente(s) foram preservado(s); a mesclagem não os substitui.`)
+  }
   if (plan && plan.ignored.length > 0) {
-    warnings.push(`${plan.ignored.length} registro(s) do backup serão ignorados porque a versão local é igual ou mais recente, ou porque a etapa ou o tópico já pertence a outro registro.`)
+    warnings.push(`${plan.ignored.length} registro(s) do backup serão ignorados porque a versão local é igual ou mais recente, o registro é v3 imutável, ou a etapa ou o tópico já pertence a outro registro.`)
   }
   if (mode === 'merge' && backup.records.length === 0) {
     warnings.push('O backup não contém registros; a mesclagem não altera nada.')

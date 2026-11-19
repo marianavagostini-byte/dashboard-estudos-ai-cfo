@@ -933,6 +933,42 @@
   display: grid;
   gap: 0.3rem;
   margin: 0;
+}
+
+.evidence-checklist {
+  list-style: none;
+  padding: 0;
+}
+
+.evidence-checklist li {
+  display: grid;
+  gap: 0.15rem;
+  padding: 0.45rem;
+  border-radius: 0.55rem;
+  background: var(--input-bg);
+}
+
+.evidence-checklist li.pending {
+  border-left: 3px solid var(--state-idle);
+}
+
+.evidence-checklist li.met {
+  border-left: 3px solid var(--state-done);
+}
+
+.evidence-targets ul {
+  list-style: none;
+  padding: 0;
+}
+
+.evidence-targets li {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.evidence-warnings {
+  color: var(--state-idle);
   padding-left: 1.1rem;
 }
 

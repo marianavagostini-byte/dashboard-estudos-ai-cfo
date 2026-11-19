@@ -15,6 +15,10 @@ import {
   type CatalogTrack,
 } from './catalogProgress'
 import { saveCatalogTopicStatus } from './studyDatabase'
+import { evaluateTopicEvidence } from './learningEvidence'
+import { loadStoredReports } from './studyReportStore'
+import { previewTopicCompletion, confirmTopicCompletion } from './studyReportDatabase'
+import type { OperationPlan } from './studyReportStore'
 
 function statusClass(status: string) {
   return status.toLocaleLowerCase('pt-BR').replaceAll(' ', '-')
@@ -62,6 +66,9 @@ export function StudyCatalogWorkspace({
   const [expandedGroups, setExpandedGroups] = useState<string[]>(['area.javascript'])
   const [expandedSubjects, setExpandedSubjects] = useState<string[]>([])
   const [savingTopicId, setSavingTopicId] = useState<string>()
+  const [completionPreview, setCompletionPreview] = useState<OperationPlan>()
+  const [completionApproved, setCompletionApproved] = useState(false)
+  const [completionBusy, setCompletionBusy] = useState(false)
 
   const allTopics = useMemo(() => listCatalogTopics(), [])
   const groups = useMemo(() => listOfficialTopicGroups(), [])
@@ -81,6 +88,16 @@ export function StudyCatalogWorkspace({
     : undefined
   const selectedStatus = selected ? getCatalogTopicStatus(selected.topic.id, records) : undefined
   const selectedRecord = selected ? getCatalogTopicRecord(records, selected.topic.id) : undefined
+  const selectedEvidence = useMemo(() => {
+    if (!selected) return undefined
+    const stored = loadStoredReports(records)
+    return evaluateTopicEvidence({
+      topicId: selected.topic.id,
+      reports: stored.reports,
+      currentStatus: getCatalogTopicStatus(selected.topic.id, records),
+      statusOf: (topicId) => getCatalogTopicStatus(topicId, records),
+    })
+  }, [selected, records])
   const missingPrerequisites = selected
     ? (selected.topic.prerequisites ?? []).filter((id) => getCatalogTopicStatus(id, records) !== 'Concluído')
     : []
@@ -95,6 +112,26 @@ export function StudyCatalogWorkspace({
   async function updateStatus(topicId: string, status: TopicStatus) {
     const entry = allTopics.find(({ topic }) => topic.id === topicId)
     if (!entry) return
+    const existingStatus = getCatalogTopicStatus(topicId, records)
+    let approvedReclassification = false
+    if (status === 'Concluído' && existingStatus !== 'Concluído') {
+      const approvedManualCompletion = window.confirm(
+        `Conclusão manual de "${entry.topic.title}" é separada das evidências v3 e não cria evidências. Confirma a conclusão manual?`,
+      )
+      if (!approvedManualCompletion) {
+        notify('Conclusão manual cancelada.')
+        return
+      }
+    }
+    if (existingStatus === 'Concluído' && status !== 'Concluído') {
+      approvedReclassification = window.confirm(
+        `Você está rebaixando "${entry.topic.title}" de Concluído para ${status}. Confirma essa alteração manual?`,
+      )
+      if (!approvedReclassification) {
+        notify('Rebaixamento cancelado; o status concluído foi preservado.')
+        return
+      }
+    }
     setSavingTopicId(topicId)
     try {
       await saveCatalogTopicStatus({
@@ -102,13 +139,47 @@ export function StudyCatalogWorkspace({
         title: entry.topic.title,
         phaseId: entry.phaseId,
         subjectId: entry.subjectId,
-      }, status)
+      }, status, undefined, undefined, approvedReclassification)
       await refresh()
       notify(`Progresso salvo: ${entry.topic.title} — ${status}.`)
     } catch (error) {
       notify(error instanceof Error ? `Não foi possível salvar o progresso: ${error.message}` : 'Não foi possível salvar o progresso.')
     } finally {
       setSavingTopicId(undefined)
+    }
+  }
+
+  async function previewCompletion(topicId: string) {
+    setCompletionBusy(true)
+    setCompletionPreview(undefined)
+    setCompletionApproved(false)
+    try {
+      setCompletionPreview(await previewTopicCompletion([topicId]))
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Não foi possível revisar a conclusão.')
+    } finally {
+      setCompletionBusy(false)
+    }
+  }
+
+  async function approveCompletion(topicId: string) {
+    if (!completionPreview || !completionApproved) return
+    setCompletionBusy(true)
+    try {
+      const result = await confirmTopicCompletion([topicId], {
+        approvedByUser: true,
+        previewToken: completionPreview.token,
+      })
+      await refresh()
+      setCompletionPreview(undefined)
+      setCompletionApproved(false)
+      notify(result.confirmations.length
+        ? 'Conclusão confirmada e registrada; o status foi atualizado.'
+        : 'Nenhuma conclusão foi gravada.')
+    } catch (error) {
+      notify(error instanceof Error ? error.message : 'Não foi possível confirmar a conclusão.')
+    } finally {
+      setCompletionBusy(false)
     }
   }
 
@@ -259,6 +330,56 @@ export function StudyCatalogWorkspace({
             {selectedRecord?.data.completedAt && <p><strong>{selectedStatus === 'Concluído' ? 'Concluído em' : 'Última conclusão registrada'}:</strong> {selectedRecord.data.completedAt}</p>}
             {!!getCompletionHistory(selectedRecord).length && <p className="muted-note">Conclusões anteriores: {getCompletionHistory(selectedRecord).join(', ')}</p>}
             {selected.topic.priority && <p><strong>Prioridade:</strong> {selected.topic.priority}</p>}
+            {selectedEvidence && (
+              <section className="topic-detail-section evidence-panel" aria-labelledby="topic-evidence-title">
+                <h4 id="topic-evidence-title">Evidências do tópico · somente leitura</h4>
+                <p><strong>Veredito:</strong> {selectedEvidence.verdict === 'suficiente' ? 'Suficiente' : selectedEvidence.verdict === 'ja_concluido' ? 'Já concluído' : 'Insuficiente'} · nível {selectedEvidence.level}{selectedEvidence.provisionalLevel ? ' provisório' : ''}</p>
+                {selectedEvidence.provisionalCriteria && <p className="muted-note">Critérios provisórios: os subtópicos deste tópico são usados como critérios.</p>}
+                {selectedEvidence.checklist.length > 0 && (
+                  <ul className="evidence-checklist">
+                    {selectedEvidence.checklist.map((item) => (
+                      <li className={item.met ? 'met' : 'pending'} key={item.id}>
+                        <strong>{item.met ? '✓' : '○'} {item.label}</strong>
+                        <span>{item.detail}</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {selectedEvidence.targets.length > 0 && (
+                  <div className="evidence-targets">
+                    <strong>Estado dos requisitos</strong>
+                    <ul>{selectedEvidence.targets.map((target) => (
+                      <li key={target.id}><span>{target.text}</span><small>{target.state.replaceAll('_', ' ')}</small></li>
+                    ))}</ul>
+                  </div>
+                )}
+                {selectedEvidence.warnings.length > 0 && <ul className="evidence-warnings">{selectedEvidence.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
+                {selectedEvidence.counts.distinctDays === 0 && <p className="muted-note">Nenhuma evidência importada para este tópico.</p>}
+                <div className="session-preview-actions">
+                  <button className="secondary-button" type="button" disabled={completionBusy} onClick={() => void previewCompletion(selected.topic.id)}>
+                    {completionBusy ? 'Calculando…' : 'Revisar conclusão'}
+                  </button>
+                </div>
+                {completionPreview && (
+                  <section className="session-import-preview" aria-label="Prévia de conclusão">
+                    <p><strong>Confirmação explícita necessária.</strong> Nenhuma alteração foi gravada.</p>
+                    {completionPreview.evaluations.map((evaluation) => (
+                      <p key={evaluation.topicId}>
+                        {evaluation.topicId}: {evaluation.eligibleForConfirmation ? 'conclusão liberada' : 'pendências impedem a conclusão'}
+                      </p>
+                    ))}
+                    {completionPreview.conflicts.length > 0 && <p className="form-error">Há divergências sincronizadas; o reparo não é automático.</p>}
+                    <label className="approval-check">
+                      <input type="checkbox" checked={completionApproved} onChange={(event) => setCompletionApproved(event.target.checked)} />
+                      Li o veredito e confirmo concluir este tópico.
+                    </label>
+                    <button className="primary-button" type="button" disabled={!completionApproved || completionBusy || !completionPreview.evaluations.some(({ eligibleForConfirmation }) => eligibleForConfirmation)} onClick={() => void approveCompletion(selected.topic.id)}>
+                      {completionBusy ? 'Registrando…' : 'Confirmar conclusão'}
+                    </button>
+                  </section>
+                )}
+              </section>
+            )}
             {!!selected.topic.prerequisites?.length && (
               <section className="topic-detail-section"><h4>Pré-requisitos</h4>
                 <ul>{selected.topic.prerequisites.map((id) => {
