@@ -74,8 +74,19 @@ try {
   await context.setOffline(true)
   await page.reload()
   await page.waitForFunction(() => !/Carregando/.test(document.querySelector('.sidebar-storage')?.textContent ?? 'Carregando'), null, { timeout: 15000 })
-  const offlineText = await page.locator('.sidebar-storage').innerText()
-  check('abre offline após o primeiro carregamento', /1 registros?/.test(offlineText), offlineText)
+  const offlineRecords = await page.evaluate(() => new Promise((resolve, reject) => {
+    const request = indexedDB.open('dashboard-estudos')
+    request.onerror = () => reject(request.error)
+    request.onsuccess = () => {
+      const database = request.result
+      const transaction = database.transaction('records', 'readonly')
+      const record = transaction.objectStore('records').get('e2e:pwa')
+      record.onerror = () => reject(record.error)
+      record.onsuccess = () => resolve(record.result)
+      transaction.oncomplete = () => database.close()
+    }
+  }))
+  check('abre offline e preserva o registro sintético', offlineRecords?.title === 'E2E PWA', offlineRecords?.title ?? 'registro ausente')
   await context.setOffline(false)
 
   // Nova versão: outro build, mesmo endereço.
@@ -87,9 +98,23 @@ try {
   check('aviso de nova versão aparece e espera confirmação', await page.evaluate(async () => (await caches.keys()).length >= 1))
   await Promise.all([page.waitForEvent('load'), page.locator('.update-banner button').click()])
   await waitController()
-  const after = await page.evaluate(async () => ({ keys: await caches.keys(), text: document.querySelector('.sidebar-storage')?.textContent }))
+  const after = await page.evaluate(async () => {
+    const request = indexedDB.open('dashboard-estudos')
+    const record = await new Promise((resolve, reject) => {
+      request.onerror = () => reject(request.error)
+      request.onsuccess = () => {
+        const database = request.result
+        const transaction = database.transaction('records', 'readonly')
+        const item = transaction.objectStore('records').get('e2e:pwa')
+        item.onerror = () => reject(item.error)
+        item.onsuccess = () => resolve(item.result)
+        transaction.oncomplete = () => database.close()
+      }
+    })
+    return { keys: await caches.keys(), record }
+  })
   check('após Atualizar, só o cache novo permanece', after.keys.length === 1 && after.keys[0] !== oldVersion, `${oldVersion} -> ${after.keys[0]}`)
-  check('dados do IndexedDB preservados na atualização', /1 registros?/.test(after.text ?? ''), after.text)
+  check('dados do IndexedDB preservados na atualização', after.record?.title === 'E2E PWA', after.record?.title ?? 'registro ausente')
   check('nenhuma violação da CSP de produção', cspViolations.length === 0, cspViolations.slice(0, 2).join(' | '))
 
   // Cobertura Playwright adicional: navegação, painéis v3 e ausência de dados reais.
@@ -104,12 +129,22 @@ try {
   await page.locator('.catalog-topic-title').filter({ hasText: /^HTTP$/ }).click()
   check('painel de evidências usa rótulo somente leitura', await page.getByRole('heading', { name: 'Evidências do tópico · somente leitura' }).count() === 1)
   await page.getByRole('button', { name: /Configurações/i }).first().click()
-  check('Configurações abre em contexto local', await page.getByText(/Dados locais/i).count() >= 1)
+  check('Configurações abre no importador de estudos', await page.getByRole('heading', { name: 'Registrar meus estudos' }).count() === 1)
+  const backupPanel = page.locator('.settings-collapsible').filter({ hasText: 'Backup e restauração' })
+  await backupPanel.locator('summary').click()
+  check('backup e restauração continuam disponíveis', await backupPanel.getByRole('button', { name: 'Exportar backup' }).isVisible())
+  await backupPanel.locator('summary').click()
+  const advancedPanel = page.locator('.settings-collapsible').filter({ hasText: 'Integridade e histórico' })
+  await advancedPanel.locator('summary').click()
   check('painel de divergências de conclusão existe', await page.getByText(/Divergências de conclusão/i).count() >= 1)
   check('histórico v3 existe', await page.getByText(/Relatórios e confirmações/i).count() >= 1)
   check('perfil temporário não expõe dados reais', await page.evaluate(() => indexedDB.databases ? indexedDB.databases().then((dbs) => dbs.every(({ name }) => name !== 'dashboard-estudos-real')) : true))
   check('nenhum erro de console CSP adicional apareceu', cspViolations.length === 0, cspViolations.slice(0, 2).join(' | '))
-  check('a aplicação continua responsiva após navegação', await page.locator('body').evaluate((body) => body.scrollWidth >= body.clientWidth))
+  for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+    await page.setViewportSize(viewport)
+    const dimensions = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }))
+    check(`layout responsivo sem overflow horizontal em ${viewport.width}px`, dimensions.content <= dimensions.viewport, JSON.stringify(dimensions))
+  }
   check('a sessão temporária encerra sem dados pessoais alterados', await page.evaluate(() => location.origin === 'http://127.0.0.1:4180'))
 } catch (error) {
   check('execução', false, String(error))

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type DragEvent, type FormEvent } from 'react'
 import type { AppSettings, RoadmapModule, RoadmapStage, RoadmapStatus, StudyRecord } from './studyData'
 import {
   getRoadmapStageContent,
@@ -11,7 +11,7 @@ import {
   type BackupFile,
   type BackupImportPreview,
 } from './studyData'
-import { parseStudySessionJson } from './studySession'
+import { parseStudySessionJson, type StudySession } from './studySession'
 import {
   exportData,
   importData,
@@ -26,11 +26,12 @@ import { getStudyLesson } from './studyCurriculum'
 import { downloadBackupFile, downloadTextFile } from './backupDownload'
 import { formatStudyContext } from './studyContext'
 import { StudyCatalogWorkspace } from './StudyCatalogWorkspace'
-import { getCatalogTopicStatus, listOfficialTopicEntries } from './catalogProgress'
+import { listOfficialTopicEntries } from './catalogProgress'
 import { simulateProgressMigration } from './progressMigration'
 import { parseTopicStudySessionJson, type TopicStudySession } from './studyTopicSession'
 import { findStudyTopic } from './studyCatalog'
-import { parseStudyReportJson } from './studyReport'
+import { parseStudyReportJson, studyReportLimits } from './studyReport'
+import type { StudyReport } from './studyReport'
 import { previewStudyReport, importStudyReport } from './studyReportDatabase'
 import type { OperationPlan, CompletionConflict } from './studyReportStore'
 import { loadStoredReports } from './studyReportStore'
@@ -270,6 +271,220 @@ function statusClass(status: RoadmapStatus): string {
   return 'not-started'
 }
 
+type StudyReportPreview =
+  | { kind: 'roadmap'; session: StudySession }
+  | { kind: 'topics'; session: TopicStudySession }
+  | { kind: 'gemini'; report: StudyReport; operation: OperationPlan }
+
+interface StudyReportSummary {
+  studied: string[]
+  practiced: string[]
+  toLearn: string[]
+  progress: string[]
+  stoppedAt: string
+  nextSteps: string[]
+  notes: string[]
+  updatesProgress: boolean
+}
+
+function getStudyReportSummary(preview: StudyReportPreview): StudyReportSummary {
+  if (preview.kind === 'gemini') {
+    const topicTitle = (topicId: string) => findStudyTopic(topicId)?.topic.title ?? topicId
+    const studied = preview.report.studies.map(({ topic_id: topicId }) => topicTitle(topicId))
+    const practiced = preview.report.studies.flatMap((study) => [
+      ...study.exercises
+        .filter(({ attempted }) => attempted)
+        .map((exercise) => `${topicTitle(study.topic_id)} — ${exercise.description}`),
+      ...study.demonstrations.map((demonstration) => `${topicTitle(study.topic_id)} — ${demonstration.description}`),
+    ])
+    const progress = preview.operation.statusChanges.map(({ topicId, to }) => `${topicTitle(topicId)}: ${to}`)
+    return {
+      studied,
+      practiced,
+      toLearn: preview.report.studies.flatMap(({ difficulties }) => difficulties),
+      progress,
+      stoppedAt: studied.at(-1) ?? '',
+      nextSteps: preview.report.next_step ? [preview.report.next_step.description] : [],
+      notes: preview.report.notes,
+      updatesProgress: progress.length > 0,
+    }
+  }
+
+  if (preview.kind === 'topics') {
+    const { session } = preview
+    const topicTitle = (topicId: string) => findStudyTopic(topicId)?.topic.title ?? 'Assunto'
+    const studied = session.topic_updates.map(({ topic_id: topicId }) => topicTitle(topicId))
+    const practiced = session.topic_updates
+      .filter(({ exercise }) => exercise?.attempted)
+      .map(({ topic_id: topicId, exercise }) => `${topicTitle(topicId)} — ${exercise?.description ?? 'Exercício'}`)
+    const progress = session.topic_updates.map(({ topic_id: topicId, proposed_status: status }) =>
+      `${topicTitle(topicId)}: ${status}`,
+    )
+    return {
+      studied,
+      practiced,
+      toLearn: [],
+      progress,
+      stoppedAt: studied.at(-1) ?? '',
+      nextSteps: [],
+      notes: session.notes,
+      updatesProgress: progress.length > 0,
+    }
+  }
+
+  const { session } = preview
+  const moduleTitle = (moduleId: string) => learningRoadmap.find(({ id }) => id === moduleId)?.title ?? ''
+  const studied = session.modules.flatMap(({ id, topics_studied: topics }) =>
+    topics.filter(({ explained }) => explained).map(({ topic }) => `${topic} · ${moduleTitle(id)}`),
+  )
+  const practiced = [
+    ...session.modules.flatMap(({ id, topics_studied: topics }) =>
+      topics.filter(({ practiced: didPractice }) => didPractice).map(({ topic }) => `${topic} · ${moduleTitle(id)}`),
+    ),
+    ...session.exercises.filter(({ attempted }) => attempted).map(({ title }) => title),
+  ]
+  const progress = session.roadmap_updates.map(({ stage_id: stageId, status }) => {
+    const module = learningRoadmap.find((item) => item.stages.some(({ id }) => id === stageId))
+    const stage = module?.stages.find(({ id }) => id === stageId)
+    return `${stage?.title ?? 'Etapa'}: ${status}`
+  })
+  const lastStudy = session.modules.flatMap((module) =>
+    module.topics_studied.map(({ topic }) => ({ topic, moduleId: module.id })),
+  ).at(-1)
+  return {
+    studied,
+    practiced,
+    toLearn: session.next_steps.slice(1),
+    progress,
+    stoppedAt: lastStudy
+      ? `${lastStudy.topic} · ${moduleTitle(lastStudy.moduleId)}`
+      : '',
+    nextSteps: session.next_steps,
+    notes: session.notes,
+    updatesProgress: progress.length > 0,
+  }
+}
+
+function ReportSummary({
+  preview,
+  registered = false,
+}: {
+  preview: StudyReportPreview
+  registered?: boolean
+}) {
+  const summary = getStudyReportSummary(preview)
+  const notReported = 'Não informado neste relatório.'
+  const list = (items: string[]) => items.length > 0
+    ? <ul>{items.map((item, index) => <li key={`${item}-${index}`}>{item}</li>)}</ul>
+    : <p>{notReported}</p>
+  const hasEvidence = preview.kind === 'topics'
+    ? preview.session.topic_updates.length > 0 || summary.notes.length > 0
+    : preview.kind === 'gemini'
+      ? preview.report.studies.length > 0 || summary.notes.length > 0
+      : preview.session.modules.some(({ topics_studied: topics }) => topics.length > 0)
+        || preview.session.exercises.length > 0
+        || preview.session.artifacts.length > 0
+        || preview.session.tests.length > 0
+        || preview.session.roadmap_updates.length > 0
+        || summary.notes.length > 0
+
+  return (
+    <section className="report-summary" aria-labelledby="report-summary-title">
+      <div className="report-summary-heading">
+        <h4 id="report-summary-title">{registered ? 'Resumo dos estudos registrados' : 'Confira o resumo'}</h4>
+        <span>{registered ? 'Registrado' : 'Prévia'}</span>
+      </div>
+      <div className="report-summary-grid">
+        <div><h5>O que estudei</h5>{list(summary.studied)}</div>
+        <div><h5>O que pratiquei</h5>{list(summary.practiced)}</div>
+        <div><h5>O que ainda preciso aprender</h5>{list(summary.toLearn)}</div>
+        <div>
+          <h5>{registered ? 'Meu progresso atualizado' : 'Progresso proposto'}</h5>
+          {summary.updatesProgress ? list(summary.progress) : <p>Nenhuma alteração de progresso neste relatório.</p>}
+        </div>
+      </div>
+      <div className="report-follow-up">
+        <div><span>Onde parei</span><strong>{summary.stoppedAt || notReported}</strong></div>
+        <div><span>Próximo passo</span><strong>{summary.nextSteps[0] ?? notReported}</strong></div>
+      </div>
+      <p className="report-evidence-note">
+        {preview.kind === 'gemini'
+          ? 'Critérios e evidências avaliados aparecem na prévia abaixo.'
+          : `Revisão: ${notReported} Domínio demonstrado: ${notReported}`}
+      </p>
+      {hasEvidence && (
+        <details className="report-notes">
+          <summary>Anotações e evidências</summary>
+          {preview.kind === 'topics' && (
+            <ul>{preview.session.topic_updates.map((update, index) => (
+              <li key={`${update.topic_id}-${index}`}>
+                <strong>{findStudyTopic(update.topic_id)?.topic.title ?? 'Assunto'}:</strong> {update.justification}
+                {update.exercise && ` Exercício: ${update.exercise.description}; tentativa ${update.exercise.attempted ? 'realizada' : 'não informada'}; resultado ${update.exercise.result ?? 'não informado'}.`}
+              </li>
+            ))}</ul>
+          )}
+          {preview.kind === 'gemini' && preview.report.studies.map((study) => (
+            <div key={study.topic_id}>
+              <h5>{findStudyTopic(study.topic_id)?.topic.title ?? study.topic_id}</h5>
+              {study.subtopics.length > 0 && <ul>{study.subtopics.map((subtopic) => (
+                <li key={subtopic.id}>{subtopic.title} · {subtopic.coverage}</li>
+              ))}</ul>}
+              {study.content_studied.length > 0 && <p>Conteúdo: {study.content_studied.join('; ')}</p>}
+              {study.consolidated.length > 0 && <p>Consolidado: {study.consolidated.join('; ')}</p>}
+              {study.difficulties.length > 0 && <p>Dificuldades: {study.difficulties.join('; ')}</p>}
+              {study.exercises.length > 0 && <ul>{study.exercises.map((exercise) => (
+                <li key={exercise.id}>{exercise.description} · tentativa: {exercise.attempted ? 'sim' : 'não'} · resultado: {exercise.result}</li>
+              ))}</ul>}
+              {study.demonstrations.length > 0 && <ul>{study.demonstrations.map((demonstration, index) => (
+                <li key={`${demonstration.type}-${index}`}>{demonstration.type}: {demonstration.description}</li>
+              ))}</ul>}
+            </div>
+          ))}
+          {preview.kind === 'roadmap' && (
+            <>
+              {preview.session.modules.map((module) => (
+                <div key={module.id}>
+                  <h5>{learningRoadmap.find(({ id }) => id === module.id)?.title ?? 'Assunto'}</h5>
+                  <ul>{module.topics_studied.map((topic, index) => (
+                    <li key={`${topic.topic}-${index}`}>{topic.topic} · explicado: {topic.explained ? 'sim' : 'não'} · praticado: {topic.practiced ? 'sim' : 'não'}</li>
+                  ))}</ul>
+                </div>
+              ))}
+              {preview.session.exercises.length > 0 && (
+                <div>
+                  <h5>Exercícios</h5>
+                  <ul>{preview.session.exercises.map((exercise, index) => (
+                    <li key={`${exercise.title}-${index}`}>
+                      {exercise.title} · tentativa: {exercise.attempted ? 'sim' : 'não'} · resolvido: {exercise.resolved ? 'sim' : 'não'} · resultado: {exercise.result ?? 'não informado'}
+                    </li>
+                  ))}</ul>
+                </div>
+              )}
+              {preview.session.roadmap_updates.length > 0 && (
+                <div>
+                  <h5>Atualizações de progresso</h5>
+                  <ul>{preview.session.roadmap_updates.map((update) => {
+                    const module = learningRoadmap.find((item) => item.stages.some(({ id }) => id === update.stage_id))
+                    const stage = module?.stages.find(({ id }) => id === update.stage_id)
+                    return <li key={update.stage_id}>{stage?.title ?? 'Etapa'}: {update.status} · {update.justification}</li>
+                  })}</ul>
+                </div>
+              )}
+              {preview.session.artifacts.length > 0 && (
+                <div><h5>Arquivos registrados</h5><ul>{preview.session.artifacts.map((item) => <li key={item.path}>{item.path} · {item.description}</li>)}</ul></div>
+              )}
+              {preview.session.tests.length > 0 && (
+                <div><h5>Verificações</h5><ul>{preview.session.tests.map((test, index) => <li key={`${test.command}-${index}`}>{test.command}: {test.result} · {test.details}</li>)}</ul></div>
+              )}
+            </>
+          )}
+          {summary.notes.length > 0 && <ul>{summary.notes.map((note, index) => <li key={`${note}-${index}`}>{note}</li>)}</ul>}
+        </details>
+      )}
+    </section>
+  )
+}
+
 function SettingsPanel({
   records,
   notify,
@@ -280,13 +495,16 @@ function SettingsPanel({
   refresh: () => Promise<void>
 }) {
   const [fileError, setFileError] = useState('')
+  const [reportError, setReportError] = useState('')
+  const [advancedError, setAdvancedError] = useState('')
   const [busy, setBusy] = useState(false)
   const [mode, setMode] = useState<'replace' | 'merge'>('merge')
-  const [topicSessionPreview, setTopicSessionPreview] = useState<TopicStudySession>()
-  const [topicSessionApproved, setTopicSessionApproved] = useState(false)
-  const [reportPreview, setReportPreview] = useState<OperationPlan>()
+  const [reportPreview, setReportPreview] = useState<StudyReportPreview>()
   const [reportApproved, setReportApproved] = useState(false)
   const [reportConfirmIds, setReportConfirmIds] = useState<string[]>([])
+  const [reportRegistered, setReportRegistered] = useState(false)
+  const [reportFile, setReportFile] = useState<File>()
+  const [isDragging, setIsDragging] = useState(false)
   const [completionConflicts, setCompletionConflicts] = useState<CompletionConflict[]>()
   const [completionConflictError, setCompletionConflictError] = useState('')
   const [repairPreview, setRepairPreview] = useState<CompletionRepairPreview>()
@@ -305,7 +523,9 @@ function SettingsPanel({
     let active = true
     loadSettings()
       .then((value) => { if (active) setSettings(value) })
-      .catch(() => {})
+      .catch(() => {
+        if (active) setFileError('Não foi possível carregar as configurações de revisão para o backup.')
+      })
     return () => { active = false }
   }, [])
 
@@ -333,6 +553,27 @@ function SettingsPanel({
     } catch (error) {
       setCompletionConflictError(error instanceof Error ? error.message : 'Falha ao carregar as divergências.')
     }
+  }
+
+  function resetReportPreview() {
+    setReportPreview(undefined)
+    setReportApproved(false)
+    setReportConfirmIds([])
+    setReportRegistered(false)
+    setReportError('')
+  }
+
+  function startNewReport() {
+    setReportFile(undefined)
+    if (sessionFileRef.current) sessionFileRef.current.value = ''
+    if (sessionTextRef.current) sessionTextRef.current.value = ''
+    resetReportPreview()
+  }
+
+  function selectReportFile(file?: File) {
+    setReportFile(file)
+    if (sessionTextRef.current) sessionTextRef.current.value = ''
+    resetReportPreview()
   }
 
   function resetBackupPreview() {
@@ -427,105 +668,94 @@ function SettingsPanel({
     }
   }
 
-  async function importChatSession(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault()
-    const file = sessionFileRef.current?.files?.[0]
-    const text = sessionTextRef.current?.value?.trim()
+  async function analyzeStudyReport(event?: FormEvent<HTMLFormElement>) {
+    event?.preventDefault()
+    const file = reportFile ?? sessionFileRef.current?.files?.[0]
+    const text = sessionTextRef.current?.value
     let fileText = ''
-    // Use text if provided and no file, or use file if provided
-    if (text) {
-      fileText = text
+    if (text?.trim()) {
+      if (new TextEncoder().encode(text).byteLength > studyReportLimits.maxBytes) {
+        resetReportPreview()
+        setReportError('O relatório excede o limite máximo de 64 KB.')
+        return
+      }
+      fileText = text.trim()
     } else if (file) {
-      fileText = await file.text()
+      if (file.size > studyReportLimits.maxBytes) {
+        resetReportPreview()
+        setReportError('O relatório excede o limite máximo de 64 KB.')
+        return
+      }
+      try {
+        fileText = await file.text()
+      } catch {
+        setReportError('Não foi possível abrir o arquivo. Tente selecioná-lo novamente.')
+        return
+      }
     } else {
-      setFileError('Selecione o JSON de sessão recebido do ChatGPT. ou cole o JSON abaixo.')
+      setReportError('Selecione um relatório ou cole o conteúdo para continuar.')
       return
     }
     setBusy(true)
-    setFileError('')
+    resetReportPreview()
     try {
       const parsed: unknown = JSON.parse(fileText)
       if (parsed && typeof parsed === 'object' && 'schema_version' in parsed && parsed.schema_version === 3) {
         const report = parseStudyReportJson(fileText)
-        const preview = await previewStudyReport(report)
-        setReportPreview(preview)
-        setReportApproved(false)
-        setReportConfirmIds([])
+        const operation = await previewStudyReport(report)
+        setReportPreview({ kind: 'gemini', report, operation })
         return
       }
       if (parsed && typeof parsed === 'object' && 'schema_version' in parsed && parsed.schema_version === 2) {
-        setTopicSessionPreview(parseTopicStudySessionJson(fileText))
-        setTopicSessionApproved(false)
-        return
+        setReportPreview({ kind: 'topics', session: parseTopicStudySessionJson(fileText) })
+      } else {
+        setReportPreview({ kind: 'roadmap', session: parseStudySessionJson(fileText) })
       }
-      const session = parseStudySessionJson(fileText)
-      const updateCount = session.roadmap_updates.length
-      const confirmation = updateCount
-        ? `Registrar esta sessão e atualizar ${updateCount} etapa(s) com confirmação explícita e estado esperado?`
-        : 'Registrar esta sessão no histórico sem alterar o progresso do roadmap?'
-      if (!window.confirm(confirmation)) return
-      const result = await importStudySession(session)
-      try {
-        await refresh()
-      } catch (error) {
-        setFileError(error instanceof Error
-          ? `A sessão foi gravada, mas não foi possível atualizar a tela: ${error.message}`
-          : 'A sessão foi gravada, mas não foi possível atualizar a tela.')
-        return
-      }
-      notify(`Sessão ${result.sessionId} registrada; ${result.updatedStages} etapa(s) atualizada(s).`)
-      if (sessionFileRef.current) sessionFileRef.current.value = ''
-      if (sessionTextRef.current) sessionTextRef.current.value = ''
+      setReportApproved(false)
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível processar a sessão.')
+      setReportError(error instanceof Error
+        ? error.message
+        : 'Não foi possível validar o relatório. Confira se o arquivo está completo e em um formato compatível.')
     } finally {
       setBusy(false)
     }
   }
 
-  async function approveTopicSession() {
-    if (!topicSessionPreview || !topicSessionApproved) return
-    setBusy(true)
-    setFileError('')
-    try {
-      const result = await importTopicStudySession(topicSessionPreview, true)
-      await refresh()
-      notify(`Sessão ${result.sessionId} registrada; ${result.updatedStages} status(es) atualizado(s) após aprovação.`)
-      setTopicSessionPreview(undefined)
-      setTopicSessionApproved(false)
-      if (sessionFileRef.current) sessionFileRef.current.value = ''
-    } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível registrar esta sessão.')
-    } finally {
-      setBusy(false)
-    }
-  }
-
-  async function approveStudyReport() {
+  async function registerStudyReport() {
     if (!reportPreview || !reportApproved) return
-    const file = sessionFileRef.current?.files?.[0]
-    const text = sessionTextRef.current?.value?.trim()
-    let fileText = ''
+    setBusy(true)
+    setReportError('')
     try {
-      if (text) fileText = text
-      else if (file) fileText = await file.text()
-      else throw new Error('Refaça a prévia do relatório v3.')
-      setBusy(true)
-      setFileError('')
-      const result = await importStudyReport(JSON.parse(fileText), {
-        approvedByUser: true,
-        previewToken: reportPreview.token,
-        confirmCompletion: reportConfirmIds,
-      })
-      await refresh()
-      setReportPreview(undefined)
+      let successMessage = 'Seus estudos foram registrados.'
+      if (reportPreview.kind === 'gemini') {
+        const result = await importStudyReport(reportPreview.report, {
+          approvedByUser: true,
+          previewToken: reportPreview.operation.token,
+          confirmCompletion: reportConfirmIds,
+        })
+        successMessage = result.outcome === 'ja_importado'
+          ? `O relatório ${result.reportId ?? ''} já estava registrado; nenhuma duplicata foi gravada.`
+          : `Relatório ${result.reportId ?? ''} registrado; ${result.confirmations.length} conclusão(ões) confirmada(s).`
+      } else if (reportPreview.kind === 'topics') {
+        await importTopicStudySession(reportPreview.session, true)
+      } else {
+        await importStudySession(reportPreview.session)
+      }
+      setReportRegistered(true)
       setReportApproved(false)
       setReportConfirmIds([])
       if (sessionFileRef.current) sessionFileRef.current.value = ''
       if (sessionTextRef.current) sessionTextRef.current.value = ''
-      notify(`Relatório ${result.reportId ?? ''} processado; ${result.confirmations.length} conclusão(ões) confirmada(s).`)
+      setReportFile(undefined)
+      try {
+        await refresh()
+      } catch {
+        setReportError('Os estudos foram registrados, mas não foi possível atualizar a tela. Recarregue a página para confirmar o progresso.')
+        return
+      }
+      notify(successMessage)
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível registrar este relatório.')
+      setReportError(error instanceof Error ? error.message : 'Não foi possível registrar os estudos.')
     } finally {
       setBusy(false)
     }
@@ -533,13 +763,13 @@ function SettingsPanel({
 
   async function prepareRepair(conflict: CompletionConflict, decision: CompletionRepairDecision) {
     setBusy(true)
-    setFileError('')
+    setAdvancedError('')
     setRepairPreview(undefined)
     setRepairApproved(false)
     try {
       setRepairPreview(await previewCompletionRepair(conflict, decision))
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível preparar o reparo.')
+      setAdvancedError(error instanceof Error ? error.message : 'Não foi possível preparar o reparo.')
     } finally {
       setBusy(false)
     }
@@ -548,7 +778,7 @@ function SettingsPanel({
   async function approveRepair() {
     if (!repairPreview || !repairApproved) return
     setBusy(true)
-    setFileError('')
+    setAdvancedError('')
     try {
       await applyCompletionRepair(repairPreview.conflict, repairPreview.decision, {
         approvedByUser: true,
@@ -559,7 +789,7 @@ function SettingsPanel({
       setRepairApproved(false)
       notify('Decisão de reparo registrada; o conflito foi retirado das pendências.')
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível aplicar o reparo.')
+      setAdvancedError(error instanceof Error ? error.message : 'Não foi possível aplicar o reparo.')
     } finally {
       setBusy(false)
     }
@@ -570,13 +800,13 @@ function SettingsPanel({
   }
 
   function downloadStudyContext() {
-    setFileError('')
+    setAdvancedError('')
     try {
       const context = formatStudyContext(records, window.location.origin)
       downloadTextFile(context, 'CONTEXTO-ATUAL.md', 'text/markdown;charset=utf-8')
       notify('Resumo de continuidade gerado. Ele contém dados pessoais; compartilhe apenas se desejar.')
     } catch (error) {
-      setFileError(error instanceof Error ? error.message : 'Não foi possível gerar o resumo de continuidade.')
+      setAdvancedError(error instanceof Error ? error.message : 'Não foi possível gerar o resumo de continuidade.')
     }
   }
 
@@ -592,22 +822,141 @@ function SettingsPanel({
     .sort((left, right) => (right.data.confirmedAt ?? right.updatedAt).localeCompare(left.data.confirmedAt ?? left.updatedAt))
 
   return (
-    <section className="dashboard-panel settings-panel">
-      <div className="section-heading"><div><span className="eyebrow">Dados locais</span><h3>Backup e restauração</h3></div></div>
-      <p>{records.length} registros locais nesta origem ({window.location.origin}) serão incluídos no próximo backup. O progresso é isolado por endereço e perfil do navegador.</p>
-      {records.length === 0 && <p className="form-error" role="status">Nenhum registro foi carregado nesta origem. Isso não confirma que outra origem ou perfil esteja vazio. Não restaure um backup sem registros sobre dados locais existentes.</p>}
-      <section className="migration-audit" aria-labelledby="migration-audit-title">
-        <div className="section-heading"><div><span className="eyebrow">Somente leitura</span><h3 id="migration-audit-title">Reconciliação do progresso antigo</h3></div></div>
-        <p>Simula candidatos para os registros carregados e preserva IDs sem correspondência. A migração real está desativada.</p>
-        <button className="secondary-button" type="button" onClick={previewLegacyMigration}>Simular mapeamento</button>
-        {migrationPreview && <div className="migration-preview" role="status">
-          <strong>{migrationPreview.items.length} registro(s) inspecionado(s) · nenhuma gravação realizada</strong>
-          {migrationPreview.items.length > 0 && <ul>{migrationPreview.items.map((item) => <li key={item.recordId}>
-            <code>{item.oldId}</code> → {item.candidateTarget ?? 'sem destino automático'} · {item.decision} · status preservado: {item.status ?? 'ausente'}{item.completedAt ? ` · data original: ${item.completedAt}` : ''}
-          </li>)}</ul>}
-        </div>}
+    <div className="settings-page">
+      <section className="study-import-section" aria-labelledby="study-import-title">
+        <div className="settings-section-heading">
+          <h3 id="study-import-title">Registrar meus estudos</h3>
+          <p>Envie o relatório gerado pelo Gemini ou ChatGPT para atualizar seu progresso.</p>
+        </div>
+        <form className="study-report-form" onSubmit={(event) => void analyzeStudyReport(event)}>
+          <div
+            className={`report-drop-zone${isDragging ? ' is-dragging' : ''}${reportFile ? ' has-file' : ''}`}
+            onDragOver={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setIsDragging(true) }}
+            onDragLeave={(event: DragEvent<HTMLDivElement>) => { event.preventDefault(); setIsDragging(false) }}
+            onDrop={(event: DragEvent<HTMLDivElement>) => {
+              event.preventDefault()
+              setIsDragging(false)
+              selectReportFile(event.dataTransfer.files[0])
+            }}
+          >
+            <input
+              ref={sessionFileRef}
+              className="sr-only"
+              tabIndex={-1}
+              type="file"
+              accept="application/json,.json"
+              aria-label="Selecionar relatório de estudos"
+              onChange={(event) => selectReportFile(event.target.files?.[0])}
+            />
+            <p>{reportFile ? 'Arquivo selecionado' : 'Arraste seu relatório para cá'}</p>
+            <button className="secondary-button" type="button" onClick={() => sessionFileRef.current?.click()}>
+              Selecionar arquivo
+            </button>
+            <span className="report-file-name" aria-live="polite">
+              {reportFile?.name ?? 'ou escolha um arquivo do seu dispositivo'}
+            </span>
+          </div>
+          <details className="report-paste">
+            <summary>Ou colar o relatório</summary>
+            <label className="form-field" htmlFor="chat-session-text">
+              <span>Conteúdo do relatório</span>
+              <textarea
+                ref={sessionTextRef}
+                id="chat-session-text"
+                name="chatSessionText"
+                rows={4}
+                disabled={busy}
+                onChange={resetReportPreview}
+              />
+            </label>
+          </details>
+          <button className="primary-button report-analyze-button" type="submit" disabled={busy || reportRegistered}>
+            {busy ? 'Analisando…' : 'Analisar relatório'}
+          </button>
+        </form>
+        {reportError && <p className="form-error" role="alert">{reportError}</p>}
+        {reportPreview && (
+          <div className="report-preview">
+            <ReportSummary preview={reportPreview} registered={reportRegistered} />
+            {reportPreview.kind === 'gemini' && (
+              <section className="report-v3-evidence" aria-label="Avaliação das evidências do Gemini">
+                {!reportRegistered && <p>Nenhuma alteração foi gravada durante a análise.</p>}
+                <p>
+                  Relatório Gemini v3 · {reportPreview.report.report_id} · {reportPreview.report.session.duration_minutes} min
+                </p>
+                {reportPreview.operation.outcome === 'ja_importado' && (
+                  <p className="muted-note">Este relatório já está registrado; a confirmação não criará uma duplicata.</p>
+                )}
+                {reportPreview.operation.warnings.length > 0 && (
+                  <ul className="backup-warnings">{reportPreview.operation.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>
+                )}
+                {reportPreview.operation.evaluations.map((evaluation) => (
+                  <div className="evidence-targets" key={evaluation.topicId}>
+                    <strong>{findStudyTopic(evaluation.topicId)?.topic.title ?? evaluation.topicId}</strong>
+                    <p>{evaluation.verdict} · nível {evaluation.level}{evaluation.provisionalLevel ? ' provisório' : ''}</p>
+                    <ul>{evaluation.checklist.map((item) => (
+                      <li key={item.id}><span>{item.met ? '✓' : '○'} {item.label}</span><small>{item.detail}</small></li>
+                    ))}</ul>
+                    {evaluation.eligibleForConfirmation && reportPreview.operation.outcome === 'aplicar' && (
+                      <label className="approval-check">
+                        <input
+                          type="checkbox"
+                          checked={reportConfirmIds.includes(evaluation.topicId)}
+                          onChange={(event) => setReportConfirmIds((current) => event.target.checked
+                            ? [...current, evaluation.topicId]
+                            : current.filter((id) => id !== evaluation.topicId))}
+                        />
+                        Confirmar explicitamente a conclusão deste tópico.
+                      </label>
+                    )}
+                  </div>
+                ))}
+                {reportPreview.operation.conflicts.length > 0 && (
+                  <ul className="backup-warnings">
+                    {reportPreview.operation.conflicts.map((conflict) => (
+                      <li key={`${conflict.kind}:${conflict.topicId}:${conflict.confirmationIds.join(',')}`}>
+                        Divergência de conclusão em {findStudyTopic(conflict.topicId)?.topic.title ?? conflict.topicId}; nenhum reparo automático foi feito.
+                      </li>
+                    ))}
+                  </ul>
+                )}
+                {reportConfirmIds.length > 0 && (
+                  <p className="form-error">As conclusões selecionadas serão gravadas como registros imutáveis.</p>
+                )}
+              </section>
+            )}
+            {reportRegistered
+              ? <button className="text-button" type="button" onClick={startNewReport}>Analisar outro relatório</button>
+              : <>
+                <label className="approval-check report-approval">
+                  <input type="checkbox" checked={reportApproved} onChange={(event) => setReportApproved(event.target.checked)} />
+                  Revisei a prévia e aprovo registrar estes estudos e o progresso proposto.
+                </label>
+                <div className="report-preview-actions">
+                  <button
+                    className="primary-button"
+                    type="button"
+                    disabled={busy || !reportApproved}
+                    onClick={() => void registerStudyReport()}
+                  >
+                    {busy ? 'Registrando…' : 'Registrar estudos'}
+                  </button>
+                  <button className="text-button" type="button" disabled={busy} onClick={resetReportPreview}>Cancelar</button>
+                </div>
+              </>}
+          </div>
+        )}
       </section>
-      <button className="primary-button" type="button" onClick={() => void downloadBackup()}>Exportar backup JSON</button>
+
+      <details className="settings-collapsible">
+        <summary>
+          <span><strong>Backup e restauração</strong><small>Salvar uma cópia ou recuperar seus dados</small></span>
+          <span className="settings-chevron" aria-hidden="true" />
+        </summary>
+        <div className="settings-collapsible-content">
+          <p className="settings-description">{records.length} registro(s) salvo(s) neste navegador serão incluídos no próximo backup.</p>
+          {records.length === 0 && <p className="muted-note" role="status">Nenhum estudo foi registrado neste navegador ainda.</p>}
+          <button className="secondary-button" type="button" onClick={() => void downloadBackup()}>Exportar backup</button>
       <form className="import-form" onSubmit={(event) => void prepareBackupImport(event)}>
         <label className="form-field" htmlFor="backup-file">
           <span>Arquivo de backup JSON</span>
@@ -665,161 +1014,130 @@ function SettingsPanel({
             </>}
         </section>
       )}
-      <section className="migration-audit" aria-labelledby="completion-conflicts-title">
-        <div className="section-heading"><div><span className="eyebrow">Sincronização · reparo com aprovação</span><h3 id="completion-conflicts-title">Divergências de conclusão</h3></div><strong>{completionConflicts?.length ?? 0}</strong></div>
-        {completionConflictError
-          ? <div role="alert" className="form-error">
-            <p>Não foi possível carregar as divergências: {completionConflictError}</p>
-            <button className="secondary-button" type="button" disabled={busy} onClick={() => void retryCompletionConflicts()}>Tentar novamente</button>
-          </div>
-          : !completionConflicts
-            ? <p className="muted-note" role="status">Carregando divergências de conclusão…</p>
-            : completionConflicts.length === 0
-          ? <p className="muted-note">Nenhuma divergência entre confirmações e status atual nesta origem.</p>
-          : <ul className="backup-warnings">{completionConflicts.map((conflict) => (
-            <li key={`${conflict.kind}:${conflict.topicId}:${conflict.issue ?? ''}:${conflict.confirmationIds.join(',')}`}>
-              {conflict.kind === 'confirmado_sem_conclusao'
-                ? 'Confirmação existe, mas o tópico não está concluído'
-                : conflict.issue === 'topico_divergente'
-                  ? 'O tópico aponta uma confirmação pertencente a outro tópico'
-                  : conflict.issue === 'confirmacao_invalida'
-                    ? 'O tópico aponta um registro de confirmação inválido'
-                    : conflict.issue === 'registro_inconsistente'
-                      ? 'O vínculo entre o registro do tópico e a confirmação é inconsistente'
-                      : conflict.issue === 'confirmacao_desvinculada'
-                        ? 'Há confirmação sem vínculo no registro de conclusão'
-                        : 'O tópico aponta uma confirmação ainda não recebida'}:
-              {' '}{findStudyTopic(conflict.topicId)?.topic.title ?? conflict.topicId} · status atual: {conflict.currentStatus}. Nenhum reparo automático.
-              <span className="session-preview-actions">
-                {conflict.kind === 'confirmado_sem_conclusao' && <button className="secondary-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'restaurar_conclusao')}>Restaurar conclusão</button>}
-                <button className="text-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'manter_status_atual')}>Manter status atual</button>
-              </span>
-            </li>
-          ))}</ul>}
-        {repairPreview && (
-          <section className="session-import-preview" aria-label="Prévia do reparo">
-            <p><strong>Prévia do reparo:</strong> {repairPreview.decision === 'restaurar_conclusao' ? 'restaurar conclusão' : 'manter status atual'}.</p>
-            {repairPreview.warnings.map((warning) => <p className="muted-note" key={warning}>{warning}</p>)}
-            <label className="approval-check"><input type="checkbox" checked={repairApproved} onChange={(event) => setRepairApproved(event.target.checked)} /> Li a prévia e aprovo esta decisão de reparo.</label>
-            <button className="primary-button" type="button" disabled={!repairApproved || busy} onClick={() => void approveRepair()}>{busy ? 'Registrando…' : 'Confirmar reparo'}</button>
+          {fileError && <p className="form-error" role="alert">{fileError}</p>}
+        </div>
+      </details>
+
+      <details className="settings-collapsible">
+        <summary>
+          <span><strong>Integridade e histórico</strong><small>Diagnóstico, sessões e opções avançadas</small></span>
+          <span className="settings-chevron" aria-hidden="true" />
+        </summary>
+        <div className="settings-collapsible-content">
+          <section className="advanced-data-summary">
+            <h4>Dados deste navegador</h4>
+            <p>{records.length} registro(s) salvo(s) em {window.location.origin}.</p>
           </section>
-        )}
-      </section>
-      <section className="migration-audit" aria-labelledby="v3-history-title">
-        <div className="section-heading"><div><span className="eyebrow">Histórico persistido v3</span><h3 id="v3-history-title">Relatórios e confirmações</h3></div><strong>{validReportRecordIds.size} válido(s) / {reportRecords.length - validReportRecordIds.size} inválido(s) preservado(s) · {confirmationRecords.length} confirmação(ões)</strong></div>
-        {reportRecords.length === 0 ? <p className="muted-note">Nenhum relatório v3 importado nesta origem.</p> : (
-          <ol className="session-history">{reportRecords.map((record) => (
-            <li key={record.id}>
-              <strong>{record.title}</strong>
-              {validReportRecordIds.has(record.id)
-                ? <span>{record.data.source} · {record.data.date} · {record.data.reportId}</span>
-                : <span className="form-error">Registro v3 inválido — preservado e não usado como evidência.</span>}
-            </li>
-          ))}</ol>
-        )}
-        {confirmationRecords.length > 0 && (
-          <ul className="data-details">{confirmationRecords.map((record) => (
-            <li key={record.id}>{findStudyTopic(record.data.topicId)?.topic.title ?? record.data.topicId} · confirmado em {record.data.confirmedAt} · veredito {record.data.verdict}</li>
-          ))}</ul>
-        )}
-      </section>
-      <div className="section-heading"><div><span className="eyebrow">Integração manual</span><h3>Registrar sessão do ChatGPT ou relatório Gemini</h3></div></div>
-      <p>Fluxo manual por arquivo JSON: aceita sessões v1/v2 do ChatGPT e relatórios v3 do Gemini. A prévia calcula evidências localmente; nada é gravado antes da aprovação explícita.</p>
-      <form className="import-form" onSubmit={(event) => void importChatSession(event)}>
-        <label className="form-field" htmlFor="chat-session-file">
-          <span>Arquivo JSON de sessão ou relatório v3</span>
-          <input ref={sessionFileRef} id="chat-session-file" name="chatSessionFile" type="file" accept="application/json,.json" />
-        </label>
-        <label className="form-field" htmlFor="chat-session-text">
-          <span>Colar JSON de sessão ou relatório Gemini v3</span>
-          <textarea ref={sessionTextRef} id="chat-session-text" name="chatSessionText" rows={3} cols={50} disabled={busy} />
-        </label>
-        <button className="secondary-button" type="submit" disabled={busy}>{busy ? 'Validando…' : 'Validar e registrar sessão'}</button>
-      </form>
-      {fileError && <p className="form-error" role="alert">{fileError}</p>}
-      {topicSessionPreview && (
-        <section className="session-import-preview" aria-labelledby="topic-session-preview-title">
-          <div className="section-heading"><div><span className="eyebrow">Prévia · sessão v2</span><h3 id="topic-session-preview-title">Revisar alterações propostas</h3></div></div>
-          <p>Origem: {topicSessionPreview.source} · Data de estudo: {topicSessionPreview.date} · ID: {topicSessionPreview.session_id}</p>
-          {topicSessionPreview.topic_updates.length === 0
-            ? <p>Esta sessão será registrada sem alterar progresso.</p>
-            : <ul>{topicSessionPreview.topic_updates.map((update) => {
-              const target = findStudyTopic(update.topic_id)
-              const missing = (target?.topic.prerequisites ?? []).filter((id) => getCatalogTopicStatus(id, records) !== 'Concluído')
-              return <li key={update.topic_id}><strong>{target?.subject.title} / {target?.topic.title}</strong>: {update.expected_status} → {update.proposed_status}. {update.justification}
-                {update.exercise && <span> Exercício: {update.exercise.description} · Tentado: {update.exercise.attempted ? 'sim' : 'não'} · Resultado: {update.exercise.result ?? 'não informado'}.</span>}
-                {update.proposed_status === 'Concluído' && missing.length > 0 && <span className="form-error"> Pré-requisito(s) pendente(s): {missing.join(', ')}. A importação será recusada.</span>}
-              </li>
-            })}</ul>}
-          <label className="approval-check"><input type="checkbox" checked={topicSessionApproved} onChange={(event) => setTopicSessionApproved(event.target.checked)} /> Li a prévia e aprovo registrar esta sessão e aplicar os status listados.</label>
-          <div className="session-preview-actions">
-            <button className="primary-button" type="button" disabled={!topicSessionApproved || busy} onClick={() => void approveTopicSession()}>{busy ? 'Registrando…' : 'Aprovar e registrar sessão'}</button>
-            <button className="text-button" type="button" disabled={busy} onClick={() => { setTopicSessionPreview(undefined); setTopicSessionApproved(false) }}>Cancelar prévia</button>
+          <section className="migration-audit" aria-labelledby="migration-audit-title">
+            <div className="section-heading"><div><span className="eyebrow">Somente leitura</span><h3 id="migration-audit-title">Reconciliação do progresso antigo</h3></div></div>
+            <p>Simula correspondências para registros antigos. Nenhum dado é alterado.</p>
+            <button className="secondary-button" type="button" onClick={previewLegacyMigration}>Simular mapeamento</button>
+            {migrationPreview && <div className="migration-preview" role="status">
+              <strong>{migrationPreview.items.length} registro(s) inspecionado(s) · nenhuma gravação realizada</strong>
+              {migrationPreview.items.length > 0 && <ul>{migrationPreview.items.map((item) => <li key={item.recordId}>
+                <code>{item.oldId}</code> → {item.candidateTarget ?? 'sem destino automático'} · {item.decision} · status preservado: {item.status ?? 'ausente'}{item.completedAt ? ` · data original: ${item.completedAt}` : ''}
+              </li>)}</ul>}
+            </div>}
+          </section>
+          <section className="migration-audit" aria-labelledby="completion-conflicts-title">
+            <div className="section-heading"><div><span className="eyebrow">Sincronização · reparo com aprovação</span><h3 id="completion-conflicts-title">Divergências de conclusão</h3></div><strong>{completionConflicts?.length ?? 0}</strong></div>
+            {completionConflictError
+              ? <div role="alert" className="form-error">
+                <p>Não foi possível carregar as divergências: {completionConflictError}</p>
+                <button className="secondary-button" type="button" disabled={busy} onClick={() => void retryCompletionConflicts()}>Tentar novamente</button>
+              </div>
+              : !completionConflicts
+                ? <p className="muted-note" role="status">Carregando divergências de conclusão…</p>
+                : completionConflicts.length === 0
+                  ? <p className="muted-note">Nenhuma divergência entre confirmações e status atual nesta origem.</p>
+                  : <ul className="backup-warnings">{completionConflicts.map((conflict) => (
+                    <li key={`${conflict.kind}:${conflict.topicId}:${conflict.issue ?? ''}:${conflict.confirmationIds.join(',')}`}>
+                      {conflict.kind === 'confirmado_sem_conclusao'
+                        ? 'Confirmação existe, mas o tópico não está concluído'
+                        : conflict.issue === 'topico_divergente'
+                          ? 'O tópico aponta uma confirmação pertencente a outro tópico'
+                          : conflict.issue === 'confirmacao_invalida'
+                            ? 'O tópico aponta um registro de confirmação inválido'
+                            : conflict.issue === 'registro_inconsistente'
+                              ? 'O vínculo entre o registro do tópico e a confirmação é inconsistente'
+                              : conflict.issue === 'confirmacao_desvinculada'
+                                ? 'Há confirmação sem vínculo no registro de conclusão'
+                                : 'O tópico aponta uma confirmação ainda não recebida'}:
+                      {' '}{findStudyTopic(conflict.topicId)?.topic.title ?? conflict.topicId} · status atual: {conflict.currentStatus}. Nenhum reparo automático.
+                      <span className="session-preview-actions">
+                        {conflict.kind === 'confirmado_sem_conclusao' && <button className="secondary-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'restaurar_conclusao')}>Restaurar conclusão</button>}
+                        <button className="text-button" type="button" disabled={busy} onClick={() => void prepareRepair(conflict, 'manter_status_atual')}>Manter status atual</button>
+                      </span>
+                    </li>
+                  ))}</ul>}
+            {repairPreview && (
+              <section className="session-import-preview" aria-label="Prévia do reparo">
+                <p><strong>Prévia do reparo:</strong> {repairPreview.decision === 'restaurar_conclusao' ? 'restaurar conclusão' : 'manter status atual'}.</p>
+                {repairPreview.warnings.map((warning) => <p className="muted-note" key={warning}>{warning}</p>)}
+                <label className="approval-check"><input type="checkbox" checked={repairApproved} onChange={(event) => setRepairApproved(event.target.checked)} /> Li a prévia e aprovo esta decisão de reparo.</label>
+                <button className="primary-button" type="button" disabled={!repairApproved || busy} onClick={() => void approveRepair()}>{busy ? 'Registrando…' : 'Confirmar reparo'}</button>
+              </section>
+            )}
+          </section>
+          <section className="migration-audit" aria-labelledby="v3-history-title">
+            <div className="section-heading"><div><span className="eyebrow">Histórico persistido v3</span><h3 id="v3-history-title">Relatórios e confirmações</h3></div><strong>{validReportRecordIds.size} válido(s) / {reportRecords.length - validReportRecordIds.size} inválido(s) preservado(s) · {confirmationRecords.length} confirmação(ões)</strong></div>
+            {reportRecords.length === 0 ? <p className="muted-note">Nenhum relatório v3 importado nesta origem.</p> : (
+              <ol className="session-history">{reportRecords.map((record) => (
+                <li key={record.id}>
+                  <strong>{record.title}</strong>
+                  {validReportRecordIds.has(record.id)
+                    ? <span>{record.data.source} · {record.data.date} · {record.data.reportId}</span>
+                    : <span className="form-error">Registro v3 inválido — preservado e não usado como evidência.</span>}
+                </li>
+              ))}</ol>
+            )}
+            {confirmationRecords.length > 0 && (
+              <ul className="data-details">{confirmationRecords.map((record) => (
+                <li key={record.id}>{findStudyTopic(record.data.topicId)?.topic.title ?? record.data.topicId} · confirmado em {record.data.confirmedAt} · veredito {record.data.verdict}</li>
+              ))}</ul>
+            )}
+          </section>
+          <section className="session-history-section">
+            <div className="section-heading"><div><h3>Sessões registradas</h3></div><strong>{sessionRecords.length}</strong></div>
+            {sessionRecords.length === 0
+              ? <p className="muted-note">Nenhuma sessão registrada neste navegador.</p>
+              : <ol className="session-history">
+                {sessionRecords.map((session) => (
+                  <li key={session.id}>
+                    <strong>{session.title}</strong>
+                    <span>{session.data.source} · {session.data.date}</span>
+                    <details className="session-record-details">
+                      <summary>Ver detalhes</summary>
+                      {session.data.schemaVersion === '2' && (() => {
+                        const updates = getTopicSessionHistoryDetails(session)
+                        return updates
+                          ? <ul>{updates.map(({ topicId, status }) => <li key={topicId}>{findStudyTopic(topicId)?.topic.title ?? 'Tópico'}: {status}</li>)}</ul>
+                          : <span role="alert">Não foi possível exibir os detalhes desta sessão. O registro foi preservado.</span>
+                      })()}
+                      {session.data.schemaVersion !== '2' && (() => {
+                        const details = getSessionHistoryDetails(session)
+                        return details
+                          ? <>
+                            <span>Assuntos: {details.moduleIds.map((id) => learningRoadmap.find((module) => module.id === id)?.title ?? 'Módulo').join(', ')}</span>
+                            <span>Exercícios registrados: {details.exerciseCount}</span>
+                            <span>Commit: {details.git.commit_hash ?? 'não informado'} · Publicação: {details.git.push_status}</span>
+                            {details.nextSteps.length > 0 && <span>Próximos passos: {details.nextSteps.join('; ')}</span>}
+                          </>
+                          : <span role="alert">Não foi possível exibir os detalhes desta sessão. O registro foi preservado.</span>
+                      })()}
+                    </details>
+                  </li>
+                ))}
+              </ol>}
+          </section>
+          <div className="study-context-export">
+            <button className="secondary-button" type="button" onClick={downloadStudyContext}>Baixar resumo de continuidade</button>
+            <p className="muted-note">O arquivo contém o progresso e as notas deste navegador. Revise antes de compartilhar.</p>
           </div>
-        </section>
-      )}
-      {reportPreview && (
-        <section className="session-import-preview" aria-labelledby="study-report-preview-title">
-          <div className="section-heading"><div><span className="eyebrow">Prévia · relatório v3</span><h3 id="study-report-preview-title">Revisar evidências do Gemini</h3></div></div>
-          <p>Nenhuma alteração foi gravada. {reportPreview.reportId ? `Relatório: ${reportPreview.reportId}` : 'Relatório já importado.'}</p>
-          {reportPreview.warnings.length > 0 && <ul className="backup-warnings">{reportPreview.warnings.map((warning) => <li key={warning}>{warning}</li>)}</ul>}
-          {reportPreview.evaluations.map((evaluation) => (
-            <div className="evidence-targets" key={evaluation.topicId}>
-              <strong>{findStudyTopic(evaluation.topicId)?.topic.title ?? evaluation.topicId}</strong>
-              <p>{evaluation.verdict} · nível {evaluation.level}{evaluation.provisionalLevel ? ' provisório' : ''}</p>
-              <ul>{evaluation.checklist.map((item) => <li key={item.id}><span>{item.met ? '✓' : '○'} {item.label}</span><small>{item.detail}</small></li>)}</ul>
-              {evaluation.eligibleForConfirmation && (
-                <label className="approval-check">
-                  <input type="checkbox" checked={reportConfirmIds.includes(evaluation.topicId)} onChange={(event) => setReportConfirmIds((current) => event.target.checked ? [...current, evaluation.topicId] : current.filter((id) => id !== evaluation.topicId))} />
-                  Confirmar a conclusão deste tópico explicitamente.
-                </label>
-              )}
-            </div>
-          ))}
-          {reportConfirmIds.length > 0 && <p className="form-error">Ao aprovar, conclusões selecionadas serão gravadas como registros imutáveis.</p>}
-          <label className="approval-check"><input type="checkbox" checked={reportApproved} onChange={(event) => setReportApproved(event.target.checked)} /> Li a prévia e aprovo registrar o relatório e qualquer conclusão marcada acima.</label>
-          <div className="session-preview-actions">
-            <button className="primary-button" type="button" disabled={!reportApproved || busy} onClick={() => void approveStudyReport()}>{busy ? 'Registrando…' : 'Aprovar e registrar relatório'}</button>
-            <button className="text-button" type="button" disabled={busy} onClick={() => { setReportPreview(undefined); setReportApproved(false); setReportConfirmIds([]) }}>Cancelar prévia</button>
-          </div>
-        </section>
-      )}
-      <div className="section-heading"><div><span className="eyebrow">Histórico persistido</span><h3>Sessões registradas ({sessionRecords.length})</h3></div></div>
-      {sessionRecords.length === 0
-        ? <p className="muted-note">Nenhuma sessão importada nesta origem do navegador.</p>
-        : <ol className="session-history">
-          {sessionRecords.map((session) => (
-            <li key={session.id}>
-              <strong>{session.title}</strong>
-              {session.data.schemaVersion === '2' && (() => {
-                const updates = getTopicSessionHistoryDetails(session)
-                return updates
-                  ? <div className="session-topic-history">
-                    <span>Aprovada pelo usuário em: {session.data.approvedAt ?? 'data não registrada'}</span>
-                    <ul>{updates.map(({ topicId, status }) => <li key={topicId}>{findStudyTopic(topicId)?.topic.title ?? topicId}: {status}</li>)}</ul>
-                  </div>
-                  : <span role="alert">Detalhes v2 inválidos; o registro foi preservado.</span>
-              })()}
-              <span>{session.data.source} · {session.data.date}</span>
-              {session.data.schemaVersion !== '2' && (() => {
-                const details = getSessionHistoryDetails(session)
-                return details
-                  ? <>
-                    <span>Módulos: {details.moduleIds.join(', ')}</span>
-                    <span>Exercícios registrados: {details.exerciseCount}</span>
-                    <span>Commit: {details.git.commit_hash ?? 'não informado'} · Push: {details.git.push_status}</span>
-                    {details.nextSteps.length > 0 && <span>Próximos passos: {details.nextSteps.join('; ')}</span>}
-                  </>
-                  : <span role="alert">Detalhes do registro inválidos; preserve e revise um backup antes de qualquer alteração.</span>
-              })()}
-            </li>
-          ))}
-        </ol>}
-      <button className="secondary-button" type="button" onClick={downloadStudyContext}>Baixar resumo de continuidade</button>
-      <p className="muted-note">O resumo inclui progresso e notas desta origem do navegador. Revise-o antes de compartilhá-lo; não é enviado automaticamente ao ChatGPT.</p>
-      {fileError && <p className="form-error" role="alert">{fileError}</p>}
-      <p className="muted-note">JSON versionado v1. A importação valida estrutura e tipos antes de gravar. Mesclar preserva IDs existentes; substituir é destrutivo, exige confirmação e backups sem registros são recusados.</p>
-    </section>
+          {advancedError && <p className="form-error" role="alert">{advancedError}</p>}
+        </div>
+      </details>
+    </div>
   )
 }
 

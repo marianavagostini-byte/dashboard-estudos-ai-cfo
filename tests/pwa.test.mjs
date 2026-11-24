@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import test from 'node:test'
 
 const root = new URL('../', import.meta.url)
-const read = (path) => readFileSync(new URL(path, root), 'utf8')
+const read = (path) => readFileSync(new URL(path, root), 'utf8').replace(/\r\n/g, '\n')
 const pngSize = (path) => {
   const data = readFileSync(new URL(path, root))
   assert.equal(data.subarray(1, 4).toString(), 'PNG', `${path} não é PNG`)
@@ -78,4 +78,16 @@ test('cabeçalhos do Cloudflare: CSP restrita ao próprio site e ao projeto Supa
 test('nenhum segredo no frontend nem nos arquivos públicos', () => {
   const files = ['src/cloudSync.ts', 'src/pwa.ts', 'public/_headers', 'public/manifest.webmanifest', 'index.html', 'pwa/service-worker.js', 'vite.config.ts']
   for (const file of files) assert.doesNotMatch(read(file), /service_role|sb_secret_|SUPABASE_SERVICE/i, file)
+})
+
+test('estado vazio esclarece o escopo dos dados da origem atual do navegador', () => {
+  const app = read('src/App.tsx')
+  assert.match(app, /dados desta origem do navegador/)
+  assert.match(app, /outro navegador, perfil ou endereço não são acessíveis aqui/)
+})
+
+test('Playwright permanece em dependências de desenvolvimento na versão atual', () => {
+  const { dependencies = {}, devDependencies = {} } = JSON.parse(read('package.json'))
+  assert.equal(dependencies.playwright, undefined)
+  assert.equal(devDependencies.playwright, '1.64.1')
 })

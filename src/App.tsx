@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { StudyWorkspace, type WorkspaceSection } from './StudyWorkspace'
 import { getLocalDate, type StudyRecord } from './studyData'
-import { listRecords } from './studyDatabase'
+import { listRecords, seedInitialRoadmap } from './studyDatabase'
 import { useCloudSync } from './cloudSync'
 import { SyncPanel } from './SyncPanel'
 import { UpdateBanner } from './UpdateBanner'
@@ -67,7 +67,7 @@ function Icon({ name }: { name: IconName }) {
 const navItems: { id: WorkspaceSection | 'overview'; label: string; icon: IconName }[] = [
   { id: 'overview', label: 'Visão geral', icon: 'overview' },
   { id: 'roadmap', label: 'Roadmap', icon: 'roadmap' },
-  { id: 'projects', label: 'Programação / exercícios', icon: 'projects' },
+  { id: 'projects', label: 'Exercícios', icon: 'projects' },
   { id: 'materials', label: 'Materiais', icon: 'materials' },
   { id: 'settings', label: 'Configurações', icon: 'settings' },
 ]
@@ -79,7 +79,7 @@ const sectionDescriptions: Record<SectionId, string> = {
   roadmap: 'Explore fases, matérias, tópicos e subtópicos.',
   projects: 'Aplique seus estudos nos marcos práticos do AI Personal CFO.',
   materials: 'Consulte os links de estudo organizados por módulo e etapa.',
-  settings: 'Exporte ou restaure seus dados locais.',
+  settings: '',
 }
 
 function areaState(area: { completed: number; inProgress: number; total: number }) {
@@ -225,14 +225,14 @@ function Overview({
 
       {records.length === 0 && (
         <div className="empty-explanation" role="status">
-          <strong>Nenhum registro foi encontrado nesta origem do navegador.</strong>
-          <span>O catálogo mostra {mainProgress.total} tópicos porque inclui todas as matérias planejadas, não apenas as já estudadas. Isso não confirma perda de dados: registros de outro navegador, perfil ou endereço não são acessíveis aqui. Use Configurações para exportar esta origem ou restaurar um backup validado.</span>
+          <strong>Nenhum estudo registrado aqui ainda.</strong>
+          <span>Este estado mostra apenas os dados desta origem do navegador. Registros de outro navegador, perfil ou endereço não são acessíveis aqui. Confira Configurações para restaurar um backup validado, se necessário.</span>
         </div>
       )}
       {records.length > 0 && trackedCount === 0 && (
         <div className="empty-explanation" role="status">
-          <strong>Há {records.length} registro(s) nesta origem, mas nenhum corresponde às 20 matérias.</strong>
-          <span>{legacyStageCount > 0 ? `${legacyStageCount} registro(s) antigo(s) de etapa foram preservados e não entram no progresso. ` : ''}Tópicos de base e complementares continuam salvos, mas fora deste total. Nada foi apagado ou migrado automaticamente.</span>
+          <strong>Seus registros estão salvos.</strong>
+          <span>Nenhum corresponde ao catálogo atual. Nada foi apagado.</span>
         </div>
       )}
 
@@ -243,6 +243,7 @@ function Overview({
         </summary>
         <ul className="diagnostics-list">
           <li><strong>Registros salvos nesta origem:</strong> {records.length}</li>
+          <li><strong>Endereço desta origem:</strong> {window.location.origin}</li>
           <li><strong>Tópicos do catálogo com registro:</strong> {trackedCount}</li>
           <li><strong>Etapas legadas preservadas (sem tópico atual):</strong> {legacyStageCount}</li>
           <li><strong>Sessões importadas:</strong> {sessionCount}</li>
@@ -293,15 +294,15 @@ function App() {
     let mounted = true
     async function initialize() {
       try {
+        await seedInitialRoadmap()
         const nextRecords = await listRecords()
-        if (mounted) {
-          setRecords(nextRecords)
-          setStorageError('')
-          try {
-            await navigator.storage?.persist?.()
-          } catch {
-            /* melhor esforço: solicitar persistência do armazenamento local (R1) */
-          }
+        if (!mounted) return
+        setRecords(nextRecords)
+        setStorageError('')
+        try {
+          await navigator.storage?.persist?.()
+        } catch {
+          /* melhor esforço: solicitar persistência do armazenamento local (R1) */
         }
       } catch (error) {
         if (mounted) setStorageError(error instanceof Error ? error.message : 'Falha ao iniciar o armazenamento local.')
@@ -343,9 +344,9 @@ function App() {
             </button>
           ))}
         </nav>
-        <p className="sidebar-storage" title={`Origem de armazenamento: ${window.location.origin}`}>
+        <p className="sidebar-storage">
           <span className="storage-dot" />
-          {loading ? 'Carregando armazenamento local…' : storageError ? 'Armazenamento indisponível' : `${records.length} registros · ${window.location.origin}`}
+          {loading ? 'Carregando estudos…' : storageError ? 'Dados indisponíveis' : 'Dados salvos neste navegador'}
         </p>
         <SyncPanel sync={sync} />
         <UpdateBanner />
@@ -353,7 +354,7 @@ function App() {
 
       <main className="main-panel">
         <header className="main-header">
-          <div className="page-heading"><span className="eyebrow">Dashboard de aprendizagem</span><h2>{activeItem.label}</h2><p>{sectionDescriptions[activeSection]}</p></div>
+          <div className="page-heading"><span className="eyebrow">Dashboard de aprendizagem</span><h2>{activeItem.label}</h2>{sectionDescriptions[activeSection] && <p>{sectionDescriptions[activeSection]}</p>}</div>
         </header>
         {storageError && <div className="alert-error" role="alert"><strong>Problema no armazenamento local</strong><span>{storageError}</span></div>}
         {notice && <div className="toast" role="status">{notice}</div>}

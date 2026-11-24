@@ -2,12 +2,39 @@
    Uso: npm run build && npm run test:reports */
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
-import { existsSync, readFileSync, statSync } from 'node:fs'
-import { extname, join, resolve } from 'node:path'
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import { chromium } from 'playwright'
 
-const root = resolve('dist')
-assert.ok(existsSync(join(root, 'index.html')), 'dist ausente; execute npm run build primeiro')
+const outputDirectory = resolve('dist')
+assert.ok(existsSync(join(outputDirectory, 'index.html')), 'dist ausente; execute npm run build primeiro')
+const root = realpathSync(outputDirectory)
+const nativePath = { resolve, relative, sep, isAbsolute }
+
+function isWithinRoot(base, candidate, pathApi) {
+  const fromRoot = pathApi.relative(base, candidate)
+  return fromRoot !== '..' && !fromRoot.startsWith(`..${pathApi.sep}`) && !pathApi.isAbsolute(fromRoot)
+}
+
+function resolveContainedPath(base, pathname, pathApi) {
+  const candidate = pathApi.resolve(base, `.${pathname}`)
+  return isWithinRoot(base, candidate, pathApi) ? candidate : undefined
+}
+
+function resolveRequestFile(pathname) {
+  const candidate = resolveContainedPath(root, pathname, nativePath)
+  if (!candidate) return undefined
+  if (!existsSync(candidate)) return candidate
+  const resolvedFile = realpathSync(candidate)
+  return isWithinRoot(root, resolvedFile, nativePath) ? resolvedFile : undefined
+}
+
+assert.ok(resolveContainedPath('/srv/site/dist', '/index.html', posix))
+assert.equal(resolveContainedPath('/srv/site/dist', '/../package.json', posix), undefined)
+assert.ok(resolveContainedPath('C:\\srv\\site\\dist', '/index.html', win32))
+assert.equal(resolveContainedPath('C:\\srv\\site\\dist', '/../package.json', win32), undefined)
+assert.equal(resolveContainedPath('/srv/site/dist', decodeURIComponent('/%2e%2e/package.json'), posix), undefined)
+
 const types = {
   '.html': 'text/html',
   '.js': 'text/javascript',
@@ -20,9 +47,15 @@ const types = {
 const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)?.[1]
 assert.ok(csp, 'Content-Security-Policy não encontrada em public/_headers')
 const server = createServer((request, response) => {
-  const pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-  let file = resolve(root, `.${pathname}`)
-  if (!file.startsWith(`${root}\\`) && file !== root) {
+  let pathname
+  try {
+    pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+  } catch {
+    response.writeHead(400).end()
+    return
+  }
+  let file = resolveRequestFile(pathname)
+  if (!file) {
     response.writeHead(400).end()
     return
   }
@@ -152,13 +185,39 @@ const reportTwo = report(
 )
 
 async function submitReport(value) {
+  const pasteSection = page.locator('.report-paste')
+  if (!await pasteSection.evaluate((section) => section.open)) await pasteSection.locator('summary').click()
   await page.locator('#chat-session-text').fill(JSON.stringify(value))
-  await page.getByRole('button', { name: 'Validar e registrar sessão' }).click()
-  await page.getByRole('heading', { name: 'Revisar evidências do Gemini' }).waitFor()
+  await page.getByRole('button', { name: 'Analisar relatório' }).click()
+  await page.getByRole('heading', { name: 'Confira o resumo' }).waitFor()
 }
 
-async function getRecords() {
-  return page.evaluate(() => new Promise((resolve, reject) => {
+async function trackReportFileReads() {
+  await page.evaluate(() => {
+    window.__reportFileTextDescriptor = Object.getOwnPropertyDescriptor(File.prototype, 'text')
+    const original = File.prototype.text
+    window.__reportFileTextCalls = 0
+    File.prototype.text = function (...args) {
+      window.__reportFileTextCalls += 1
+      return original.apply(this, args)
+    }
+  })
+}
+
+async function stopTrackingReportFileReads() {
+  await page.evaluate(() => {
+    if (window.__reportFileTextDescriptor) {
+      Object.defineProperty(File.prototype, 'text', window.__reportFileTextDescriptor)
+    } else {
+      delete File.prototype.text
+    }
+    delete window.__reportFileTextDescriptor
+    delete window.__reportFileTextCalls
+  })
+}
+
+async function getRecords(targetPage = page) {
+  return targetPage.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('dashboard-estudos')
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
@@ -194,19 +253,74 @@ try {
 
   await check('Configurações identificam o importador Gemini v3', async () => {
     await page.getByRole('button', { name: 'Configurações' }).click()
-    await page.getByRole('heading', { name: 'Registrar sessão do ChatGPT ou relatório Gemini' }).waitFor()
+    await page.getByRole('heading', { name: 'Registrar meus estudos' }).waitFor()
+    await page.locator('.report-paste summary').click()
     assert.ok(await page.locator('#chat-session-text').isVisible())
     return 'tela de configurações e campo de JSON v3 disponíveis'
   })
 
+  await check('Layout das configurações cabe em desktop e celular', async () => {
+    for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize(viewport)
+      const dimensions = await page.evaluate(() => ({
+        viewport: document.documentElement.clientWidth,
+        content: document.documentElement.scrollWidth,
+      }))
+      assert.ok(dimensions.content <= dimensions.viewport, `overflow em ${viewport.width}px: ${JSON.stringify(dimensions)}`)
+      assert.ok(await page.getByRole('button', { name: 'Analisar relatório' }).isVisible())
+    }
+    await page.setViewportSize({ width: 1280, height: 720 })
+    return 'importador visível sem rolagem horizontal em 1440px e 390px'
+  })
+
+  await check('Arquivo acima de 64 KB é rejeitado antes da leitura', async () => {
+    const oversizedText = `${JSON.stringify(reportOne)}${' '.repeat(64 * 1024)}`
+    assert.ok(Buffer.byteLength(oversizedText, 'utf8') > 64 * 1024)
+    await trackReportFileReads()
+    try {
+      await page.getByLabel('Selecionar relatório de estudos').setInputFiles({
+        name: 'relatorio-sintetico-grande.json',
+        mimeType: 'application/json',
+        buffer: Buffer.from(oversizedText),
+      })
+      await page.getByRole('button', { name: 'Analisar relatório' }).click()
+      await page.getByRole('alert').filter({ hasText: 'limite máximo de 64 KB' }).waitFor()
+      assert.equal(await page.evaluate(() => window.__reportFileTextCalls), 0)
+    } finally {
+      await stopTrackingReportFileReads()
+    }
+    return 'tamanho recusado antes de File.text()'
+  })
+
+  await check('Arquivo válido abaixo de 64 KB pode ser analisado', async () => {
+    const buffer = Buffer.from(JSON.stringify(reportOne))
+    assert.ok(buffer.byteLength <= 64 * 1024)
+    await trackReportFileReads()
+    try {
+      await page.getByLabel('Selecionar relatório de estudos').setInputFiles({
+        name: 'relatorio-sintetico-valido.json',
+        mimeType: 'application/json',
+        buffer,
+      })
+      await page.getByRole('button', { name: 'Analisar relatório' }).click()
+      await page.getByRole('heading', { name: 'Confira o resumo' }).waitFor()
+      assert.equal(await page.evaluate(() => window.__reportFileTextCalls), 1)
+      assert.ok(await page.locator('.report-preview').getByText('Nenhuma alteração foi gravada durante a análise.').isVisible())
+      await page.locator('.report-preview').getByRole('button', { name: 'Cancelar' }).click()
+    } finally {
+      await stopTrackingReportFileReads()
+    }
+    return 'arquivo válido lido, validado e pré-visualizado sem gravação'
+  })
+
   await check('Cancelar prévia v3 não grava dados', async () => {
     await submitReport(reportOne)
-    const preview = page.locator('[aria-labelledby="study-report-preview-title"]')
-    assert.ok(await preview.getByText('Nenhuma alteração foi gravada.').isVisible())
+    const preview = page.locator('.report-preview')
+    assert.ok(await preview.getByText('Nenhuma alteração foi gravada durante a análise.').isVisible())
     const before = await getRecords()
     assert.equal(before.filter(({ id }) => id === `gemini-report:${reportOne.report_id}`).length, 0)
-    await preview.getByRole('button', { name: 'Cancelar prévia' }).click()
-    assert.equal(await page.getByRole('heading', { name: 'Revisar evidências do Gemini' }).count(), 0)
+    await preview.getByRole('button', { name: 'Cancelar' }).click()
+    assert.equal(await page.getByRole('heading', { name: 'Confira o resumo' }).count(), 0)
     const after = await getRecords()
     assert.equal(after.filter(({ id }) => id === `gemini-report:${reportOne.report_id}`).length, 0)
     return 'prévia apareceu e foi cancelada sem registro'
@@ -216,44 +330,112 @@ try {
     await submitReport(reportOne)
     const before = await getRecords()
     assert.equal(before.filter(({ id }) => id.startsWith('gemini-report:')).length, 0)
-    const preview = page.locator('[aria-labelledby="study-report-preview-title"]')
-    const approve = preview.getByRole('button', { name: 'Aprovar e registrar relatório' })
+    const preview = page.locator('.report-preview')
+    const warningItems = preview.locator('.report-v3-evidence .backup-warnings li')
+    const warningCount = await warningItems.count()
+    assert.ok(warningCount > 0)
+    const approve = preview.getByRole('button', { name: 'Registrar estudos' })
     assert.equal(await approve.isDisabled(), true)
-    await preview.getByLabel('Li a prévia e aprovo registrar o relatório e qualquer conclusão marcada acima.').check()
+    await preview.getByLabel('Revisei a prévia e aprovo registrar estes estudos e o progresso proposto.').check()
     await approve.click()
-    await page.getByText('Relatórios e confirmações').waitFor()
+    await preview.getByRole('button', { name: 'Analisar outro relatório' }).waitFor()
+    assert.equal(await preview.getByText('Nenhuma alteração foi gravada durante a análise.').count(), 0)
+    assert.equal(await warningItems.count(), warningCount)
+    await page.reload()
+    await page.getByRole('button', { name: 'Configurações' }).click()
+    const advanced = page.locator('.settings-collapsible').filter({ hasText: 'Integridade e histórico' })
+    await advanced.locator('summary').click()
+    await advanced.getByText('Relatórios e confirmações').waitFor()
     const records = await getRecords()
     assert.equal(records.filter(({ id }) => id === `gemini-report:${reportOne.report_id}`).length, 1)
-    assert.equal(await page.locator('.session-history li').filter({ hasText: reportOne.report_id }).count(), 1)
+    assert.equal(await page.locator('[aria-labelledby="v3-history-title"] .session-history li').filter({ hasText: reportOne.report_id }).count(), 1)
     return 'um registro v3 persistido e exibido no histórico após aprovação'
   })
 
   await check('Reimportação v3 do mesmo ID é idempotente', async () => {
     await submitReport(reportOne)
-    const preview = page.locator('[aria-labelledby="study-report-preview-title"]')
+    const preview = page.locator('.report-preview')
     assert.equal((await getRecords()).filter(({ id }) => id === `gemini-report:${reportOne.report_id}`).length, 1)
-    await preview.getByLabel('Li a prévia e aprovo registrar o relatório e qualquer conclusão marcada acima.').check()
-    await preview.getByRole('button', { name: 'Aprovar e registrar relatório' }).click()
+    await preview.getByLabel('Revisei a prévia e aprovo registrar estes estudos e o progresso proposto.').check()
+    await preview.getByRole('button', { name: 'Registrar estudos' }).click()
     await page.waitForFunction(() => document.querySelector('#chat-session-text')?.value === '')
     const records = await getRecords()
     assert.equal(records.filter(({ id }) => id === `gemini-report:${reportOne.report_id}`).length, 1)
-    assert.equal(await page.locator('.session-history li').filter({ hasText: reportOne.report_id }).count(), 1)
+    assert.equal(await page.locator('[aria-labelledby="v3-history-title"] .session-history li').filter({ hasText: reportOne.report_id }).count(), 1)
     return 'segunda aprovação mantém exatamente um relatório'
+  })
+
+  await check('Conteúdo duplicado com outro ID é recusado sem gravação', async () => {
+    const duplicate = { ...reportOne, report_id: '00000000-0000-4000-8000-000000000439' }
+    await page.locator('#chat-session-text').fill(JSON.stringify(duplicate))
+    await page.getByRole('button', { name: 'Analisar relatório' }).click()
+    await page.getByRole('alert').filter({ hasText: 'Relatório duplicado' }).waitFor()
+    const records = await getRecords()
+    assert.equal(records.filter(({ id }) => id.startsWith('gemini-report:')).length, 1)
+    assert.equal(records.some(({ id }) => id === `gemini-report:${duplicate.report_id}`), false)
+    return 'fingerprint de conteúdo duplicado bloqueia nova gravação'
   })
 
   await check('Evidência suficiente importada não conclui automaticamente', async () => {
     await submitReport(reportTwo)
-    const preview = page.locator('[aria-labelledby="study-report-preview-title"]')
+    const preview = page.locator('.report-preview')
     assert.ok((await preview.innerText()).toLocaleLowerCase('pt-BR').includes('suficiente'))
-    assert.equal(await preview.getByText('Confirmar a conclusão deste tópico explicitamente.').count(), 1)
-    assert.equal(await preview.getByLabel('Confirmar a conclusão deste tópico explicitamente.').isChecked(), false)
-    await preview.getByLabel('Li a prévia e aprovo registrar o relatório e qualquer conclusão marcada acima.').check()
-    await preview.getByRole('button', { name: 'Aprovar e registrar relatório' }).click()
+    assert.equal(await preview.getByText('Confirmar explicitamente a conclusão deste tópico.').count(), 1)
+    assert.equal(await preview.getByLabel('Confirmar explicitamente a conclusão deste tópico.').isChecked(), false)
+    await preview.getByLabel('Revisei a prévia e aprovo registrar estes estudos e o progresso proposto.').check()
+    await preview.getByRole('button', { name: 'Registrar estudos' }).click()
     await page.waitForFunction(() => document.querySelector('#chat-session-text')?.value === '')
     const records = await getRecords()
     assert.equal(records.some(({ id }) => id.startsWith('topic-completion:web.fundamentos.http:')), false)
     assert.equal(records.find(({ id }) => id === 'roadmap-topic:web.fundamentos.http')?.data.status, 'Em andamento')
     return 'veredito suficiente, sem confirmação nem status Concluído automático'
+  })
+
+  await check('Backup exportado restaura os dados sintéticos em perfil isolado', async () => {
+    const sourceRecords = await getRecords()
+    const backupPanel = page.locator('.settings-collapsible').filter({ hasText: 'Backup e restauração' })
+    await backupPanel.locator('summary').click()
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      backupPanel.getByRole('button', { name: 'Exportar backup' }).click(),
+    ])
+    const backupPath = await download.path()
+    assert.ok(backupPath)
+    const backupBytes = readFileSync(backupPath)
+    const backup = JSON.parse(backupBytes.toString('utf8'))
+    assert.equal(backup.version, 1)
+    assert.equal(backup.records.length, sourceRecords.length)
+    assert.ok(backup.records.some(({ id }) => id === `gemini-report:${reportOne.report_id}`))
+
+    const restoreContext = await browser.newContext()
+    try {
+      await restoreContext.route('**/*', (route) => {
+        if (new URL(route.request().url()).origin !== origin) return route.abort()
+        return route.continue()
+      })
+      const restorePage = await restoreContext.newPage()
+      await restorePage.goto(`${origin}/`)
+      await restorePage.getByRole('button', { name: 'Configurações' }).click()
+      const restorePanel = restorePage.locator('.settings-collapsible').filter({ hasText: 'Backup e restauração' })
+      await restorePanel.locator('summary').click()
+      await restorePanel.locator('#backup-file').setInputFiles({
+        name: 'dashboard-estudos-sintetico.json',
+        mimeType: 'application/json',
+        buffer: backupBytes,
+      })
+      await restorePanel.getByRole('button', { name: 'Validar e ver prévia' }).click()
+      await restorePanel.getByRole('heading', { name: 'Nada foi gravado ainda' }).waitFor()
+      await restorePanel.getByRole('button', { name: 'Confirmar mesclagem' }).click()
+      await restorePage.getByText(new RegExp(`${sourceRecords.length} registros gravados`)).waitFor()
+      const restoredRecords = await getRecords(restorePage)
+      const restoredIds = new Set(restoredRecords.map(({ id }) => id))
+      assert.ok(sourceRecords.every(({ id }) => restoredIds.has(id)), 'todos os registros exportados devem estar restaurados')
+      assert.ok(restoredRecords.some(({ id }) => id === `gemini-report:${reportOne.report_id}`))
+      assert.equal(restoredIds.size, restoredRecords.length, 'a restauração não deve duplicar IDs')
+    } finally {
+      await restoreContext.close()
+    }
+    return `${sourceRecords.length} registros do backup v1 restaurados em contexto Chromium novo`
   })
 
   await check('Confirmação explícita pela tela de evidências atualiza estado oficial', async () => {
@@ -352,6 +534,8 @@ try {
     await addSyntheticRecords(conflictRecords)
     await page.reload()
     await page.getByRole('button', { name: 'Configurações' }).click()
+    const advanced = page.locator('.settings-collapsible').filter({ hasText: 'Integridade e histórico' })
+    await advanced.locator('summary').click()
     const panel = page.locator('[aria-labelledby="completion-conflicts-title"]')
     await panel.getByText('Transações e concorrência').waitFor()
     await panel.getByText('Servidor de desenvolvimento e HMR').waitFor()
@@ -442,6 +626,8 @@ try {
     await diagnostics.locator('summary').first().click()
     await diagnostics.getByText(/Relatórios v3 inválidos preservados/).waitFor()
     await page.getByRole('button', { name: 'Configurações' }).click()
+    const advanced = page.locator('.settings-collapsible').filter({ hasText: 'Integridade e histórico' })
+    await advanced.locator('summary').click()
     const history = page.locator('[aria-labelledby="v3-history-title"]')
     await history.getByText('Registro v3 inválido — preservado e não usado como evidência.').first().waitFor()
     assert.equal(await history.getByText('Registro v3 inválido — preservado e não usado como evidência.').count(), 2)

@@ -678,6 +678,10 @@ test('exports and imports version 1 backups using an isolated fictitious Indexed
   } finally {
     if (originalIndexedDb === undefined) delete globalThis.indexedDB
     else globalThis.indexedDB = originalIndexedDb
+    const databaseApi = await import(databaseUrl)
+    databaseApi.dbResetDatabase()
+    const reloadedDatabase = await import(`${databaseUrl}#reload`)
+    reloadedDatabase.dbResetDatabase()
   }
 })
 
@@ -700,6 +704,8 @@ test('validates fictitious records before writing and rejects duplicate or malfo
   } finally {
     if (originalIndexedDb === undefined) delete globalThis.indexedDB
     else globalThis.indexedDB = originalIndexedDb
+const databaseApi = await import(databaseUrl)
+    databaseApi.dbResetDatabase()
   }
 })
 
@@ -828,6 +834,8 @@ test('imports a session once, updates only confirmed roadmap states and rejects 
   } finally {
     if (originalIndexedDb === undefined) delete globalThis.indexedDB
     else globalThis.indexedDB = originalIndexedDb
+    const databaseApi = await import(databaseUrl)
+    databaseApi.dbResetDatabase()
   }
 })
 
