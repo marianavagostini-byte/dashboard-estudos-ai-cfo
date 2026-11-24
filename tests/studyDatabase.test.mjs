@@ -37,8 +37,8 @@ const databaseUrl = await transpile('../src/studyDatabase.ts', [
   ['./studyTopicSession', topicSessionUrl],
   ['./studySession', studySessionUrl],
 ])
-const { importData, applyIfUnchanged, dbResetDatabase } = await import(databaseUrl)
-const { previewBackupImport, validateBackup } = await import(studyDataUrl)
+const { importData, applyIfUnchanged, dbResetDatabase, seedInitialRoadmap } = await import(databaseUrl)
+const { previewBackupImport, validateBackup, initialTopics } = await import(studyDataUrl)
 
 const timestamp = '2026-01-01T12:00:00.000Z'
 const laterTimestamp = '2026-02-01T12:00:00.000Z'
@@ -135,6 +135,16 @@ function createFakeIndexedDb(initialRecords = [], { failRead = false, failCommit
           }
           return {
             getAll: () => request(() => [...values.values()].map((item) => structuredClone(item)), { fail: failRead }),
+            index(indexName) {
+              assert.equal(name, 'records')
+              assert.equal(indexName, 'type')
+              return {
+                getAll: (value) => request(
+                  () => [...values.values()].filter((item) => item.type === value).map((item) => structuredClone(item)),
+                  { fail: failRead },
+                ),
+              }
+            },
             get: (key) => request(() => structuredClone(values.get(key))),
             add: (item) => write(item, { allowExisting: false }),
             put: (item) => write(item, { allowExisting: true }),
@@ -205,6 +215,50 @@ async function withFakeIndexedDb(fixture, run) {
 function recordIds(fixture) {
   return [...fixture.stores.records.keys()].sort()
 }
+
+test('seedInitialRoadmap cria tópicos no banco vazio e é idempotente', async () => {
+  const fixture = createFakeIndexedDb()
+  await withFakeIndexedDb(fixture, async () => {
+    await settleWithin(seedInitialRoadmap())
+    await settleWithin(seedInitialRoadmap())
+    assert.equal(fixture.stores.records.size, initialTopics.length)
+    assert.ok([...fixture.stores.records.values()].every(({ type }) => type === 'topic'))
+    assert.deepEqual(fixture.events, ['complete', 'complete'])
+  })
+})
+
+test('seedInitialRoadmap preserva registros existentes ao criar tópicos padrão', async () => {
+  const existingReport = fictitiousRecord('gemini-report:synthetic', { type: 'session' })
+  const fixture = createFakeIndexedDb([existingReport])
+  await withFakeIndexedDb(fixture, async () => {
+    await settleWithin(seedInitialRoadmap())
+    assert.equal(fixture.stores.records.size, initialTopics.length + 1)
+    assert.deepEqual(fixture.stores.records.get(existingReport.id), existingReport)
+  })
+})
+
+test('seedInitialRoadmap não remove nem duplica tópicos em banco já preenchido', async () => {
+  const topic = { ...initialTopics[0], id: 'topic-duplicate-a', createdAt: timestamp, updatedAt: timestamp }
+  const duplicate = { ...topic, id: 'topic-duplicate-b' }
+  const fixture = createFakeIndexedDb([topic, duplicate])
+  await withFakeIndexedDb(fixture, async () => {
+    await settleWithin(seedInitialRoadmap())
+    assert.deepEqual(recordIds(fixture), ['topic-duplicate-a', 'topic-duplicate-b'])
+    assert.deepEqual(fixture.events, ['complete'])
+  })
+})
+
+test('seedInitialRoadmap rejeita falha da transação e desfaz gravações parciais', async () => {
+  const fixture = createFakeIndexedDb([], { failCommit: true })
+  await withFakeIndexedDb(fixture, async () => {
+    await assert.rejects(
+      settleWithin(seedInitialRoadmap()),
+      /Falha fictícia ao confirmar a transação/,
+    )
+    assert.deepEqual(fixture.events, ['abort'])
+    assert.equal(fixture.stores.records.size, 0)
+  })
+})
 
 test('importData merge resolve após a conclusão da transação e mantém as regras de conflito', async () => {
   const existingOld = fictitiousRecord('local-antigo')
