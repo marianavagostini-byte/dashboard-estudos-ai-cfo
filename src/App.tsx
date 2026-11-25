@@ -14,6 +14,7 @@ import {
   getCatalogTopicStatus,
 } from './catalogProgress'
 import { loadStoredReports } from './studyReportStore'
+import { useImportReport, ImportReportDialog } from './importStudyReport'
 import './App.css'
 
 const iconShapes = {
@@ -69,6 +70,7 @@ const navItems: { id: WorkspaceSection | 'overview'; label: string; icon: IconNa
   { id: 'roadmap', label: 'Roadmap', icon: 'roadmap' },
   { id: 'projects', label: 'Exercícios', icon: 'projects' },
   { id: 'materials', label: 'Materiais', icon: 'materials' },
+  { id: 'import', label: 'Importar', icon: 'materials' },
   { id: 'settings', label: 'Configurações', icon: 'settings' },
 ]
 
@@ -283,6 +285,7 @@ function App() {
 
   const sync = useCloudSync(async () => { await refresh() })
   const { requestSync } = sync
+  const { isImporting, importResult, handleFileSelect, handleDragOver, handleDrop } = useImportReport()
 
   // Alterações locais continuam gravadas primeiro no IndexedDB; depois são enviadas.
   const refreshAndSync = useCallback(async () => {
@@ -358,6 +361,13 @@ function App() {
         </header>
         {storageError && <div className="alert-error" role="alert"><strong>Problema no armazenamento local</strong><span>{storageError}</span></div>}
         {notice && <div className="toast" role="status">{notice}</div>}
+        {importResult.success || isImporting ? (
+          <ImportReportDialog
+            isImporting={isImporting}
+            importResult={importResult}
+            onCancel={() => setImportResult({ success: false, warnings: [] })}
+          />
+        ) : null}
         {loading
           ? <p className="loading-state">Carregando seus dados locais…</p>
           : activeSection === 'overview'
