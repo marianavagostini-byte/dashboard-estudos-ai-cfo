@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { StudyWorkspace, type WorkspaceSection } from './StudyWorkspace'
+import { StudyWorkspace } from './StudyWorkspace'
 import { getLocalDate, type StudyRecord } from './studyData'
 import { listRecords, seedInitialRoadmap } from './studyDatabase'
 import { useCloudSync } from './cloudSync'
@@ -16,6 +16,8 @@ import {
 import { loadStoredReports } from './studyReportStore'
 import { useImportReport, ImportReportDialog } from './importStudyReport'
 import './App.css'
+
+type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'import' | 'settings'
 
 const iconShapes = {
   overview: (
@@ -65,7 +67,7 @@ function Icon({ name }: { name: IconName }) {
   )
 }
 
-const navItems: { id: WorkspaceSection | 'overview'; label: string; icon: IconName }[] = [
+const navItems: { id: SectionId; label: string; icon: IconName }[] = [
   { id: 'overview', label: 'Visão geral', icon: 'overview' },
   { id: 'roadmap', label: 'Roadmap', icon: 'roadmap' },
   { id: 'projects', label: 'Exercícios', icon: 'projects' },
@@ -73,8 +75,6 @@ const navItems: { id: WorkspaceSection | 'overview'; label: string; icon: IconNa
   { id: 'import', label: 'Importar', icon: 'materials' },
   { id: 'settings', label: 'Configurações', icon: 'settings' },
 ]
-
-type SectionId = (typeof navItems)[number]['id']
 
 const sectionDescriptions: Record<SectionId, string> = {
   overview: 'Progresso e matérias das suas trilhas de estudo.',
