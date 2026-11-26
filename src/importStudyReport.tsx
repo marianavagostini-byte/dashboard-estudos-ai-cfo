@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { parseStudyReportJson, type StudyReport, type StudyReportValidationOptions } from './studyReport'
-import { importStudyReport as importStudyReportDb, type StudySessionImportResult } from './studyDatabase'
+import { importStudyReport as importStudyReportDb } from './studyReportDatabase'
+import { type StudySessionImportResult } from './studyDatabase'
 import { studyCatalog } from './studyCatalog'
 import { normalizeTitle } from './referenceResolution'
 
