@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useState } from 'react'
-import { StudyWorkspace } from './StudyWorkspace'
+﻿import { useCallback, useEffect, useState } from 'react'
+import { StudyWorkspace, type WorkspaceSection } from './StudyWorkspace'
 import { getLocalDate, type StudyRecord } from './studyData'
 import { listRecords, seedInitialRoadmap } from './studyDatabase'
 import { useCloudSync } from './cloudSync'
@@ -17,7 +17,7 @@ import { loadStoredReports } from './studyReportStore'
 import { useImportReport, ImportReportDialog } from './importStudyReport'
 import './App.css'
 
-type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'import' | 'settings'
+type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'settings'
 
 const iconShapes = {
   overview: (
@@ -72,7 +72,6 @@ const navItems: { id: SectionId; label: string; icon: IconName }[] = [
   { id: 'roadmap', label: 'Roadmap', icon: 'roadmap' },
   { id: 'projects', label: 'Exercícios', icon: 'projects' },
   { id: 'materials', label: 'Materiais', icon: 'materials' },
-  { id: 'import', label: 'Importar', icon: 'materials' },
   { id: 'settings', label: 'Configurações', icon: 'settings' },
 ]
 
@@ -285,7 +284,17 @@ function App() {
 
   const sync = useCloudSync(async () => { await refresh() })
   const { requestSync } = sync
-  const { isImporting, importResult, handleFileSelect, handleDragOver, handleDrop } = useImportReport()
+  const {
+    isImporting,
+    importResult,
+    operationPlan,
+    hasReport,
+    handleFileSelect,
+    handleDragOver,
+    handleDrop,
+    confirmImport,
+    cancelImport,
+  } = useImportReport()
 
   // Alterações locais continuam gravadas primeiro no IndexedDB; depois são enviadas.
   const refreshAndSync = useCallback(async () => {
@@ -316,6 +325,14 @@ function App() {
     void initialize()
     return () => { mounted = false }
   }, [])
+
+  useEffect(() => {
+    // Only sync on a genuine new import (success === true from a fresh import),
+    // not on 'ja_importado' (which has success===false) or on cancellation.
+    if (importResult.success) {
+      refreshAndSync()
+    }
+  }, [importResult.success, refreshAndSync])
 
   function showNotice(message: string) {
     setNotice(message)
@@ -361,13 +378,34 @@ function App() {
         </header>
         {storageError && <div className="alert-error" role="alert"><strong>Problema no armazenamento local</strong><span>{storageError}</span></div>}
         {notice && <div className="toast" role="status">{notice}</div>}
-        {importResult.success || isImporting ? (
+        {hasReport || isImporting || importResult.warnings.length > 0 || importResult.success ? (
           <ImportReportDialog
             isImporting={isImporting}
             importResult={importResult}
-            onCancel={() => setImportResult({ success: false, warnings: [] })}
+            operationPlan={operationPlan}
+            hasReport={hasReport}
+            confirmImport={confirmImport}
+            cancelImport={cancelImport}
           />
         ) : null}
+        <div
+          className="import-area"
+          onDragOver={handleDragOver}
+          onDrop={handleDrop}
+        >
+          <input
+            type="file"
+            onChange={handleFileSelect}
+            style={{display: 'none'}}
+            id="report-import-file"
+          />
+          <label
+            htmlFor="report-import-file"
+            className="import-button"
+          >
+            Importar Relatório
+          </label>
+        </div>
         {loading
           ? <p className="loading-state">Carregando seus dados locais…</p>
           : activeSection === 'overview'

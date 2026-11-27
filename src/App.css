@@ -2992,3 +2992,31 @@
     line-height: inherit;
   }
 }
+.import-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(0 0 0 / 58%);
+}
+
+.import-dialog {
+  width: min(100%, 34rem);
+  max-height: min(90vh, 48rem);
+  overflow: auto;
+  padding: 1.5rem;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 1rem;
+  box-shadow: 0 1.5rem 4rem rgb(0 0 0 / 28%);
+}
+
+.import-dialog h2 { margin: 0 0 0.5rem; font-size: 1.25rem; }
+.import-preview-summary { margin: 1rem 0; padding: 0.75rem 1rem; background: var(--background); border-radius: 0.65rem; }
+.import-preview-summary p { margin: 0.25rem 0; }
+.import-warnings { display: grid; gap: 0.5rem; padding-left: 1.25rem; color: var(--foreground); }
+.import-dialog-actions { display: flex; justify-content: flex-end; gap: 0.65rem; margin-top: 1.25rem; }
+.import-dialog-actions button { min-height: 2.65rem; }

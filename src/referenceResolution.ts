@@ -1,4 +1,4 @@
-import { studyCatalog } from './studyCatalog'
+import type { StudyPhase } from './studyCatalog'
 
 export function normalizeTitle(value: string): string {
   return value.normalize('NFC').trim().replace(/\s+/g, ' ').toLocaleLowerCase('pt-BR')

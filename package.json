@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "lint": "oxlint",
+    "lint": "oxlint src",
     "test": "node --test tests/studyDatabase.test.mjs tests/studyDatabase.merge-fix.test.mjs tests/studyData.test.mjs tests/safeCommit.test.mjs tests/backupComparison.test.mjs tests/syncEngine.test.mjs tests/pwa.test.mjs tests/studyReport.test.mjs tests/learningEvidence.test.mjs tests/studyReportStore.test.mjs tests/studyReportImport.test.mjs",
     "session:validate": "node scripts/validate-study-session.mjs",
     "preview": "vite preview",
