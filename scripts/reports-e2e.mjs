@@ -1,12 +1,13 @@
 /* Fluxos v3 reais pela interface em contexto Chromium isolado.
    Uso: npm run build && npm run test:reports */
 import assert from 'node:assert/strict'
+import { isDeepStrictEqual } from 'node:util'
 import { createServer } from 'node:http'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import { chromium } from 'playwright'
 
-const outputDirectory = resolve('dist')
+const outputDirectory = resolve(process.env.REPORTS_E2E_DIST ?? 'dist')
 assert.ok(existsSync(join(outputDirectory, 'index.html')), 'dist ausente; execute npm run build primeiro')
 const root = realpathSync(outputDirectory)
 const nativePath = { resolve, relative, sep, isAbsolute }
@@ -216,19 +217,69 @@ async function stopTrackingReportFileReads() {
   })
 }
 
-async function getRecords(targetPage = page) {
+async function getDatabaseSnapshot(targetPage = page) {
   return targetPage.evaluate(() => new Promise((resolve, reject) => {
     const request = indexedDB.open('dashboard-estudos')
     request.onerror = () => reject(request.error)
     request.onsuccess = () => {
       const database = request.result
-      const transaction = database.transaction('records', 'readonly')
-      const recordsRequest = transaction.objectStore('records').getAll()
-      recordsRequest.onerror = () => reject(recordsRequest.error)
-      recordsRequest.onsuccess = () => resolve(recordsRequest.result)
-      transaction.oncomplete = () => database.close()
+      const storeNames = Array.from(database.objectStoreNames).sort()
+      const transaction = database.transaction(storeNames, 'readonly')
+      const snapshot = { name: database.name, version: database.version, stores: {}, values: {} }
+      let failed = false
+      const fail = (error) => {
+        if (failed) return
+        failed = true
+        database.close()
+        reject(error)
+      }
+      for (const storeName of storeNames) {
+        const store = transaction.objectStore(storeName)
+        const keyPath = Array.isArray(store.keyPath) ? [...store.keyPath] : store.keyPath
+        snapshot.stores[storeName] = {
+          name: store.name,
+          keyPath,
+          autoIncrement: store.autoIncrement,
+          indexes: Array.from(store.indexNames, (indexName) => {
+            const index = store.index(indexName)
+            return {
+              name: index.name,
+              keyPath: Array.isArray(index.keyPath) ? [...index.keyPath] : index.keyPath,
+              unique: index.unique,
+              multiEntry: index.multiEntry,
+            }
+          }).sort((left, right) => left.name.localeCompare(right.name)),
+        }
+
+        const keysRequest = store.getAllKeys()
+        const valuesRequest = store.getAll()
+        let keys
+        let values
+        let completedRequests = 0
+        const collect = () => {
+          completedRequests += 1
+          if (completedRequests === 2) {
+            snapshot.values[storeName] = values.map((value, index) => ({ key: keys[index], value }))
+          }
+        }
+        keysRequest.onerror = () => fail(keysRequest.error)
+        keysRequest.onsuccess = () => { keys = keysRequest.result; collect() }
+        valuesRequest.onerror = () => fail(valuesRequest.error)
+        valuesRequest.onsuccess = () => { values = valuesRequest.result; collect() }
+      }
+      transaction.oncomplete = () => {
+        if (failed) return
+        database.close()
+        resolve(snapshot)
+      }
+      transaction.onerror = () => fail(transaction.error)
+      transaction.onabort = () => fail(transaction.error ?? new Error('Snapshot IndexedDB abortado.'))
     }
   }))
+}
+
+async function getRecords(targetPage = page) {
+  return (await getDatabaseSnapshot(targetPage)).values.records.map(({ value }) => value)
 }
 
 async function addSyntheticRecords(records) {
@@ -638,6 +689,285 @@ try {
     assert.ok(await page.locator('.evidence-panel').getByText('Nenhuma evidência importada para este tópico.').isVisible())
     return 'dois registros preservados e rotulados; fingerprints divergentes não contam como evidência'
   })
+
+  const globalReport = report(
+    '00000000-0000-4000-8000-000000000530',
+    '2026-11-20',
+    [
+      { description: 'Classificar metodos HTTP em arquivo sintetico.', subtopic: 1, help: 'Independente' },
+      { description: 'Interpretar respostas HTTP em arquivo sintetico.', subtopic: 2, help: 'Dica leve' },
+    ],
+    [{ type: 'explicacao', description: 'Expliquei metodos HTTP em cenario de teste ficticio.', subtopic: 1, integrated: false }],
+  )
+  const staleReport = report(
+    '00000000-0000-4000-8000-000000000531',
+    '2026-11-21',
+    [{ description: 'Descrever cabecalhos HTTP em arquivo sintetico.', subtopic: 3, help: 'Independente' }],
+    [{ type: 'explicacao', description: 'Descrevi cabecalhos HTTP em cenario de teste ficticio.', subtopic: 3, integrated: false }],
+  )
+  const failingReport = report(
+    '00000000-0000-4000-8000-000000000532',
+    '2026-11-22',
+    [{ description: 'Revisar cache HTTP em arquivo sintetico.', subtopic: 3, help: 'Independente' }],
+    [{ type: 'explicacao', description: 'Expliquei cache HTTP em cenario de teste ficticio.', subtopic: 3, integrated: false }],
+  )
+
+  async function withGlobalPage(run) {
+    const isolatedContext = await browser.newContext()
+    try {
+      await isolatedContext.route('**/*', (route) => {
+        if (new URL(route.request().url()).origin !== origin) return route.abort()
+        return route.continue()
+      })
+      const isolatedPage = await isolatedContext.newPage()
+      await isolatedPage.goto(`${origin}/`)
+      await isolatedPage.getByRole('button', { name: 'Configura\u00e7\u00f5es' }).waitFor()
+      await isolatedPage.locator('.loading-state').waitFor({ state: 'detached' })
+      return await run(isolatedPage)
+    } finally {
+      await isolatedContext.close()
+    }
+  }
+
+  async function selectGlobalReport(targetPage, value, name = 'relatorio-global-sintetico.json') {
+    await targetPage.locator('#report-import-file').setInputFiles({
+      name,
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(value)),
+    })
+    return targetPage.getByRole('dialog')
+  }
+
+  async function approveGlobalReport(targetPage, value) {
+    const dialog = await selectGlobalReport(targetPage, value)
+    await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+    await dialog.getByText('Relat\u00f3rio importado com sucesso.').waitFor()
+    await dialog.getByRole('button', { name: 'Fechar' }).click()
+  }
+
+  function assertNoDatabaseChanges(before, after) {
+    assert.deepEqual(after, before, 'nenhuma store ou metadado do IndexedDB deveria mudar')
+  }
+
+  function assertExpectedGlobalImportDelta(before, after, value) {
+    assert.equal(after.name, before.name)
+    assert.equal(after.version, before.version)
+    assert.deepEqual(after.stores, before.stores, 'estrutura de stores e índices deve permanecer igual')
+    assert.deepEqual(Object.keys(after.values).sort(), Object.keys(before.values).sort(), 'as stores existentes devem permanecer iguais')
+
+    for (const storeName of Object.keys(before.values)) {
+      if (storeName !== 'records') {
+        assert.deepEqual(after.values[storeName], before.values[storeName], `a store ${storeName} não deveria mudar`)
+      }
+    }
+
+    assert.ok(before.stores.records?.keyPath === 'id', 'a store records deve usar sua chave contratada')
+    const beforeRecords = new Map(before.values.records.map(({ key, value: record }) => [key, record]))
+    const afterRecords = new Map(after.values.records.map(({ key, value: record }) => [key, record]))
+    const changedIds = [...new Set([...beforeRecords.keys(), ...afterRecords.keys()])]
+      .filter((id) => !isDeepStrictEqual(beforeRecords.get(id), afterRecords.get(id)))
+      .sort()
+    assert.deepEqual(changedIds, [
+      `gemini-report:${value.report_id}`,
+      `roadmap-topic:${value.studies[0].topic_id}`,
+    ].sort(), 'somente o relatório e o status do tópico previsto podem mudar')
+    assert.equal(afterRecords.get(`gemini-report:${value.report_id}`)?.type, 'session')
+    assert.equal(afterRecords.get(`roadmap-topic:${value.studies[0].topic_id}`)?.data.status, 'Em andamento')
+  }
+
+  const globalScenarios = [
+    {
+      name: 'Importador global: selecao valida prepara previa sem gravar',
+      run: (targetPage) => check('Importador global: selecao valida prepara previa sem gravar', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, globalReport)
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).waitFor()
+        assert.ok((await dialog.innerText()).includes('Revise o plano antes'))
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'JSON valido gerou previa confirmavel sem alterar qualquer store'
+      }),
+    },
+    {
+      name: 'Importador global: previa somente leitura',
+      run: (targetPage) => check('Importador global: previa somente leitura', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, staleReport)
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        await dialog.getByRole('button', { name: 'Cancelar' }).click()
+        return 'snapshot integral permaneceu idêntico após preparar a previa'
+      }),
+    },
+    {
+      name: 'Importador global: cancelamento sem gravacao',
+      run: (targetPage) => check('Importador global: cancelamento sem gravacao', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, globalReport)
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        await dialog.getByRole('button', { name: 'Cancelar' }).click()
+        assert.equal(await targetPage.getByRole('dialog').count(), 0)
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'nenhum registro mudou antes ou depois do cancelamento'
+      }),
+    },
+    {
+      name: 'Importador global: JSON invalido nao grava',
+      run: (targetPage) => check('Importador global: JSON invalido nao grava', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        await targetPage.locator('#report-import-file').setInputFiles({
+          name: 'relatorio-global-invalido.json',
+          mimeType: 'application/json',
+          buffer: Buffer.from('{ JSON invalido'),
+        })
+        const dialog = targetPage.getByRole('dialog')
+        await dialog.getByRole('list').getByText(/JSON/i).waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        await dialog.getByRole('button', { name: 'Cancelar' }).click()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'erro de parsing sem alteração em qualquer store'
+      }),
+    },
+    {
+      name: 'Importador global: aprovacao explicita grava delta esperado',
+      run: (targetPage) => check('Importador global: aprovacao explicita grava delta esperado', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, globalReport)
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByText('Relat\u00f3rio importado com sucesso.').waitFor()
+        assertExpectedGlobalImportDelta(before, await getDatabaseSnapshot(targetPage), globalReport)
+        return 'aprovacao gravou somente o relatório e o status esperado do tópico'
+      }),
+    },
+    {
+      name: 'Importador global: interface atualizada apos sucesso',
+      run: (targetPage) => check('Importador global: interface atualizada apos sucesso', async () => {
+        const dialog = await selectGlobalReport(targetPage, globalReport)
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByText('Relat\u00f3rio importado com sucesso.').waitFor()
+        await dialog.getByRole('button', { name: 'Fechar' }).click()
+        await targetPage.getByRole('button', { name: 'Configura\u00e7\u00f5es' }).click()
+        const historyPanel = targetPage.locator('.settings-collapsible').filter({ hasText: 'Integridade e hist\u00f3rico' })
+        await historyPanel.locator('summary').click()
+        await historyPanel.getByText(globalReport.report_id).waitFor()
+        return 'histórico da interface mostra o relatório sem recarga'
+      }),
+    },
+    {
+      name: 'Importador global: mesmo ID e duplicado de forma idempotente',
+      run: (targetPage) => check('Importador global: mesmo ID e duplicado de forma idempotente', async () => {
+        await approveGlobalReport(targetPage, globalReport)
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, globalReport, 'relatorio-global-repetido.json')
+        await dialog.getByText('Este relat\u00f3rio j\u00e1 consta no hist\u00f3rico.').waitFor()
+        assert.equal(await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).count(), 0)
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'preparação isolada importou uma vez; repetição idêntica não mudou o banco'
+      }),
+    },
+    {
+      name: 'Importador global: mesmo conteudo com outro ID e recusado',
+      run: (targetPage) => check('Importador global: mesmo conteudo com outro ID e recusado', async () => {
+        await approveGlobalReport(targetPage, globalReport)
+        const before = await getDatabaseSnapshot(targetPage)
+        const duplicate = { ...globalReport, report_id: '00000000-0000-4000-8000-000000000533' }
+        const dialog = await selectGlobalReport(targetPage, duplicate, 'relatorio-global-duplicado.json')
+        await dialog.getByRole('list').getByText(/Relat\u00f3rio duplicado/).waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'duplicidade preparada neste contexto e rejeitada sem mudança de store'
+      }),
+    },
+    {
+      name: 'Importador global: token desatualizado nao grava',
+      run: (targetPage) => check('Importador global: token desatualizado nao grava', async () => {
+        const dialog = await selectGlobalReport(targetPage, staleReport)
+        const beforeExternalChange = await getDatabaseSnapshot(targetPage)
+        const topicId = 'web.fundamentos.http'
+        await targetPage.evaluate((id) => new Promise((resolve, reject) => {
+          const request = indexedDB.open('dashboard-estudos')
+          request.onerror = () => reject(request.error)
+          request.onsuccess = () => {
+            const database = request.result
+            const transaction = database.transaction('records', 'readwrite')
+            transaction.objectStore('records').put({
+              id: `roadmap-topic:${id}`,
+              type: 'roadmapStage',
+              title: 'Registro sintetico do teste de token',
+              data: { topicId: id, status: 'Em andamento' },
+              createdAt: '2026-11-27T12:00:00.000Z',
+              updatedAt: '2026-11-27T12:00:00.000Z',
+            })
+            transaction.oncomplete = () => { database.close(); resolve() }
+            transaction.onerror = () => reject(transaction.error)
+          }
+        }), topicId)
+        const afterExternalChange = await getDatabaseSnapshot(targetPage)
+        assert.notDeepEqual(afterExternalChange, beforeExternalChange, 'a fixture deve invalidar o token')
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByRole('list').getByText(/Os dados mudaram desde a pr\u00e9via/).waitFor()
+        assertNoDatabaseChanges(afterExternalChange, await getDatabaseSnapshot(targetPage))
+        return 'somente a alteração sintética invalidou o token; a confirmação não gravou'
+      }),
+    },
+    {
+      name: 'Importador global: excecao sincrona de persistencia aborta sem alteracao',
+      run: (targetPage) => check('Importador global: excecao sincrona de persistencia aborta sem alteracao', async () => {
+        const dialog = await selectGlobalReport(targetPage, failingReport)
+        const before = await getDatabaseSnapshot(targetPage)
+        await targetPage.evaluate(() => {
+          const originalAdd = IDBObjectStore.prototype.add
+          IDBObjectStore.prototype.add = function (value, key) {
+            if (value?.id?.startsWith('gemini-report:')) throw new Error('Falha sintetica de persistencia')
+            return originalAdd.call(this, value, key)
+          }
+        })
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByRole('list').getByText('Falha sintetica de persistencia').waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        return 'exceção síncrona exibida e snapshot integral preservado'
+      }),
+    },
+    {
+      name: 'Importador global: aborto transacional desfaz gravacoes enfileiradas',
+      run: (targetPage) => check('Importador global: aborto transacional desfaz gravacoes enfileiradas', async () => {
+        const dialog = await selectGlobalReport(targetPage, failingReport)
+        const before = await getDatabaseSnapshot(targetPage)
+        await targetPage.evaluate(() => {
+          window.__globalImportRequestErrorObserved = false
+          window.__globalImportTransactionAbortObserved = false
+          const originalAdd = IDBObjectStore.prototype.add
+          IDBObjectStore.prototype.add = function (value, key) {
+            const request = originalAdd.call(this, value, key)
+            if (value?.id?.startsWith('gemini-report:')) {
+              const transaction = this.transaction
+              request.addEventListener('error', () => { window.__globalImportRequestErrorObserved = request.error?.name ?? true }, { once: true })
+              transaction.addEventListener('abort', () => { window.__globalImportTransactionAbortObserved = true }, { once: true })
+              queueMicrotask(() => transaction.abort())
+            }
+            return request
+          }
+        })
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByRole('list').getByText(/AbortError|abort|Falha/i).waitFor()
+        assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+        const failureSignals = await targetPage.evaluate(() => ({
+          requestError: window.__globalImportRequestErrorObserved,
+          transactionAborted: window.__globalImportTransactionAbortObserved,
+        }))
+        assert.equal(failureSignals.requestError, 'AbortError')
+        assert.equal(failureSignals.transactionAborted, true)
+        return 'aborto nativo após enfileirar gravações não deixou escrita parcial'
+      }),
+    },
+  ]
+
+  const globalScenariosInRunOrder = process.env.REPORTS_E2E_GLOBAL_ORDER === 'reverse'
+    ? [...globalScenarios].reverse()
+    : globalScenarios
+  for (const scenario of globalScenariosInRunOrder) {
+    await withGlobalPage((targetPage) => scenario.run(targetPage))
+  }
 
 } catch (error) {
   console.error(`E2E interrompido: ${error instanceof Error ? error.message : String(error)}`)
