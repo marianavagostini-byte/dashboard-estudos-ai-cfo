@@ -873,6 +873,10 @@ try {
       run: (targetPage) => check('Importador global: falha de atualizacao nao desfaz gravacao e permite recuperacao', async () => {
         const before = await getDatabaseSnapshot(targetPage)
         const dialog = await selectGlobalReport(targetPage, staleReport)
+        const confirmationButton = dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' })
+        await dialog.getByText('Revise o plano antes de confirmar a importa\u00e7\u00e3o.').waitFor()
+        await confirmationButton.waitFor({ state: 'visible' })
+        assert.equal(await confirmationButton.isEnabled(), true, 'a pr\u00e9via deve estar pronta antes da falha sint\u00e9tica')
         await targetPage.evaluate(() => {
           const originalGetAll = IDBObjectStore.prototype.getAll
           window.__restoreReportImportGetAll = () => { IDBObjectStore.prototype.getAll = originalGetAll }
@@ -883,7 +887,7 @@ try {
             return originalGetAll.apply(this, args)
           }
         })
-        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await confirmationButton.click()
         await dialog.getByText('Relat\u00f3rio importado com sucesso.').waitFor()
         const updateAlert = targetPage.getByRole('alert').filter({ hasText: 'Relatório salvo; atualização pendente' })
         await updateAlert.getByText(/Importa\u00e7\u00e3o gravada com sucesso/).waitFor()
