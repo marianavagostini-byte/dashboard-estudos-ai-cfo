@@ -2,32 +2,20 @@
    Uso: npm run build && node scripts/pwa-e2e.mjs
    Usa um perfil de navegador temporário: nenhum dado real é lido ou alterado. */
 import { execFileSync } from 'node:child_process'
-import { createServer } from 'node:http'
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { extname, join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { chromium } from 'playwright'
+import { createBuildStaticServer, readBuildBasePath } from './e2eStaticServer.mjs'
 
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' }
-let root = process.env.PWA_E2E_DIST ?? 'dist'
+let root = realpathSync(resolve(process.env.PWA_E2E_DIST ?? 'dist'))
+const basePath = readBuildBasePath(root)
 const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)[1]
-const server = createServer((req, res) => {
-  const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
-  // Igual ao Cloudflare Pages ("pretty URLs"): /index.html e /index redirecionam (308) para /.
-  if (/\/index(\.html)?$/.test(path)) {
-    res.writeHead(308, { location: path.replace(/index(\.html)?$/, '') })
-    res.end()
-    return
-  }
-  let file = join(root, path)
-  if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
-  res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'content-security-policy': csp })
-  res.end(readFileSync(file))
-})
+const server = createBuildStaticServer({ getRoot: () => root, basePath, contentSecurityPolicy: csp })
 await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 const address = server.address()
 if (!address || typeof address === 'string') throw new Error('Servidor E2E PWA não abriu uma porta TCP.')
-const url = `http://127.0.0.1:${address.port}/`
+const url = `http://127.0.0.1:${address.port}${basePath}`
 let profile
 let nextBuild
 // CHROME=<caminho> usa um executável específico; sem ele, usa o Google Chrome instalado no computador.
@@ -46,9 +34,33 @@ try {
   context = await chromium.launchPersistentContext(profile, { ...launch, headless: true })
   page = context.pages()[0] ?? await context.newPage()
   page.on('console', (message) => { if (/Content Security Policy|Refused to/i.test(message.text())) cspViolations.push(message.text()) })
+  let entrypointResponse
+  page.on('response', (response) => {
+    const responsePath = new URL(response.url()).pathname
+    if (response.request().resourceType() === 'script' && responsePath.startsWith(`${basePath}assets/`)) {
+      entrypointResponse = response
+    }
+  })
 
-  await page.goto(url)
-  await page.evaluate(() => navigator.serviceWorker.ready)
+  const pageResponse = await page.goto(url)
+  if (pageResponse?.status() !== 200) throw new Error(`Página inicial retornou HTTP ${pageResponse?.status() ?? 'sem resposta'}.`)
+  if (!entrypointResponse || entrypointResponse.status() !== 200 || !/javascript/i.test(entrypointResponse.headers()['content-type'] ?? '')) {
+    throw new Error('O bundle JavaScript inicial não foi servido com HTTP 200 e MIME JavaScript no base path.')
+  }
+  const missingAssetResponse = await page.request.get(`${url}assets/__e2e_missing__.js`)
+  if (missingAssetResponse.status() !== 404 || /html/i.test(missingAssetResponse.headers()['content-type'] ?? '')) {
+    throw new Error('Asset inexistente não retornou 404 sem HTML de fallback.')
+  }
+  await page.locator('.app-shell').waitFor()
+  if (await page.locator('.sidebar-nav button').count() !== 5) throw new Error('O React não montou os cinco destinos de navegação.')
+  const initialRegistration = await page.evaluate(async () => {
+    const registration = await navigator.serviceWorker.ready
+    return { scope: registration.scope, scriptURL: registration.active?.scriptURL }
+  })
+  if (initialRegistration.scope !== url || initialRegistration.scriptURL !== new URL('sw.js', url).href) {
+    throw new Error(`Service worker fora do base path: ${JSON.stringify(initialRegistration)}`)
+  }
+  console.log(`Boot PWA: base ${basePath}; bundle JavaScript 200 com MIME correto; React montado; service worker ${initialRegistration.scope}; asset ausente 404.`)
   await waitController()
   await page.waitForTimeout(1000)
   check('1ª visita não recarrega a página sozinha', page.url() === url && await page.evaluate(() => performance.getEntriesByType('navigation').length === 1 && performance.navigation.type === 0))
@@ -101,6 +113,7 @@ try {
   // Nova versão: outro build, mesmo endereço.
   nextBuild = mkdtempSync(join(tmpdir(), 'pwa-e2e-build-'))
   execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', nextBuild, '--emptyOutDir'], { stdio: 'ignore' })
+  if (readBuildBasePath(nextBuild) !== basePath) throw new Error('O build de atualização mudou o base path durante o teste.')
   const oldVersion = await page.evaluate(async () => (await caches.keys())[0])
   root = nextBuild
   await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update())

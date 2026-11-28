@@ -2,10 +2,10 @@
    Uso: npm run build && npm run test:reports */
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual } from 'node:util'
-import { createServer } from 'node:http'
-import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
-import { extname, isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
+import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { isAbsolute, join, posix, relative, resolve, sep, win32 } from 'node:path'
 import { chromium } from 'playwright'
+import { createBuildStaticServer, readBuildBasePath } from './e2eStaticServer.mjs'
 
 const outputDirectory = resolve(process.env.REPORTS_E2E_DIST ?? 'dist')
 assert.ok(existsSync(join(outputDirectory, 'index.html')), 'dist ausente; execute npm run build primeiro')
@@ -22,31 +22,15 @@ function resolveContainedPath(base, pathname, pathApi) {
   return isWithinRoot(base, candidate, pathApi) ? candidate : undefined
 }
 
-function resolveRequestFile(pathname) {
-  const candidate = resolveContainedPath(root, pathname, nativePath)
-  if (!candidate) return undefined
-  if (!existsSync(candidate)) return candidate
-  const resolvedFile = realpathSync(candidate)
-  return isWithinRoot(root, resolvedFile, nativePath) ? resolvedFile : undefined
-}
-
 assert.ok(resolveContainedPath('/srv/site/dist', '/index.html', posix))
 assert.equal(resolveContainedPath('/srv/site/dist', '/../package.json', posix), undefined)
 assert.ok(resolveContainedPath('C:\\srv\\site\\dist', '/index.html', win32))
 assert.equal(resolveContainedPath('C:\\srv\\site\\dist', '/../package.json', win32), undefined)
 assert.equal(resolveContainedPath('/srv/site/dist', decodeURIComponent('/%2e%2e/package.json'), posix), undefined)
 
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.css': 'text/css',
-  '.json': 'application/json',
-  '.webmanifest': 'application/manifest+json',
-  '.png': 'image/png',
-  '.svg': 'image/svg+xml',
-}
 const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)?.[1]
 assert.ok(csp, 'Content-Security-Policy não encontrada em public/_headers')
+const basePath = readBuildBasePath(root)
 let server = null
 let origin = null
 let browser = null
@@ -261,27 +245,7 @@ async function addSyntheticRecords(records) {
 }
 
 try {
-  server = createServer((request, response) => {
-    let pathname
-    try {
-      pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-    } catch {
-      response.writeHead(400).end()
-      return
-    }
-    let file = resolveRequestFile(pathname)
-    if (!file) {
-      response.writeHead(400).end()
-      return
-    }
-    if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
-    response.writeHead(200, {
-      'content-type': types[extname(file)] ?? 'application/octet-stream',
-      'cache-control': 'no-cache',
-      'content-security-policy': csp,
-    })
-    response.end(readFileSync(file))
-  })
+  server = createBuildStaticServer({ getRoot: () => root, basePath, contentSecurityPolicy: csp })
   await new Promise((resolveListen, reject) => {
     server.once('error', reject)
     server.listen(0, '127.0.0.1', resolveListen)
@@ -290,6 +254,7 @@ try {
   const address = server.address()
   assert.ok(address && typeof address === 'object')
   origin = `http://127.0.0.1:${address.port}`
+  const appUrl = `${origin}${basePath}`
   browser = await chromium.launch(process.env.CHROME
     ? { executablePath: process.env.CHROME, headless: true }
     : process.env.CI
@@ -307,7 +272,23 @@ try {
     return route.continue()
   })
 
-  await page.goto(`${origin}/`)
+  let entrypointResponse
+  page.on('response', (response) => {
+    const responsePath = new URL(response.url()).pathname
+    if (response.request().resourceType() === 'script' && responsePath.startsWith(`${basePath}assets/`)) {
+      entrypointResponse = response
+    }
+  })
+  await page.goto(appUrl)
+  assert.ok(entrypointResponse, 'O bundle principal não foi solicitado sob o base path do build.')
+  assert.equal(entrypointResponse.status(), 200)
+  assert.match(entrypointResponse.headers()['content-type'] ?? '', /javascript/i)
+  const missingAssetResponse = await page.request.get(`${appUrl}assets/__e2e_missing__.js`)
+  assert.equal(missingAssetResponse.status(), 404)
+  assert.doesNotMatch(missingAssetResponse.headers()['content-type'] ?? '', /html/i)
+  await page.locator('.app-shell').waitFor()
+  assert.equal(await page.locator('.sidebar-nav button').count(), 5)
+  console.log(`Boot E2E: base ${basePath}; bundle JavaScript 200 com MIME correto; React montado com cinco destinos; asset ausente 404.`)
   await page.getByRole('button', { name: 'Configurações' }).waitFor()
 
   await check('Configurações identificam o importador Gemini v3', async () => {
@@ -473,7 +454,7 @@ try {
         return route.continue()
       })
       const restorePage = await restoreContext.newPage()
-      await restorePage.goto(`${origin}/`)
+      await restorePage.goto(appUrl)
       await restorePage.getByRole('button', { name: 'Configurações' }).click()
       const restorePanel = restorePage.locator('.settings-collapsible').filter({ hasText: 'Backup e restauração' })
       await restorePanel.locator('summary').click()
@@ -728,7 +709,7 @@ try {
         return route.continue()
       })
       const isolatedPage = await isolatedContext.newPage()
-      await isolatedPage.goto(`${origin}/`)
+      await isolatedPage.goto(appUrl)
       await isolatedPage.getByRole('button', { name: 'Configura\u00e7\u00f5es' }).waitFor()
       await isolatedPage.locator('.loading-state').waitFor({ state: 'detached' })
       return await run(isolatedPage)
