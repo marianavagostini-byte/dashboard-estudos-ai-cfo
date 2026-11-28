@@ -270,6 +270,7 @@ function App() {
   const [loading, setLoading] = useState(true)
   const [storageError, setStorageError] = useState('')
   const [notice, setNotice] = useState('')
+  const [importRefreshError, setImportRefreshError] = useState('')
 
   const refresh = useCallback(async () => {
     try {
@@ -302,6 +303,11 @@ function App() {
     requestSync()
   }, [refresh, requestSync])
 
+  const handleImportRefreshFailure = useCallback((error: unknown) => {
+    const detail = error instanceof Error ? error.message : 'Falha desconhecida ao atualizar os dados.'
+    setImportRefreshError(`Importação gravada com sucesso, mas a atualização da interface falhou: ${detail}`)
+  }, [])
+
   useEffect(() => {
     let mounted = true
     async function initialize() {
@@ -330,9 +336,19 @@ function App() {
     // Only sync on a genuine new import (success === true from a fresh import),
     // not on 'ja_importado' (which has success===false) or on cancellation.
     if (importResult.success) {
-      refreshAndSync()
+      // The effect intentionally synchronizes the committed import with storage and cloud sync.
+      void refreshAndSync().catch(handleImportRefreshFailure)
     }
-  }, [importResult.success, refreshAndSync])
+  }, [handleImportRefreshFailure, importResult.success, refreshAndSync])
+
+  async function retryImportRefresh() {
+    try {
+      await refreshAndSync()
+      setImportRefreshError('')
+    } catch (error) {
+      handleImportRefreshFailure(error)
+    }
+  }
 
   function showNotice(message: string) {
     setNotice(message)
@@ -377,6 +393,15 @@ function App() {
           <div className="page-heading"><span className="eyebrow">Dashboard de aprendizagem</span><h2>{activeItem.label}</h2>{sectionDescriptions[activeSection] && <p>{sectionDescriptions[activeSection]}</p>}</div>
         </header>
         {storageError && <div className="alert-error" role="alert"><strong>Problema no armazenamento local</strong><span>{storageError}</span></div>}
+        {importRefreshError && (
+          <div className="alert-error" role="alert">
+            <strong>Relatório salvo; atualização pendente</strong>
+            <span>{importRefreshError}</span>
+            <button type="button" className="secondary-button" onClick={() => void retryImportRefresh()}>
+              Atualizar interface
+            </button>
+          </div>
+        )}
         {notice && <div className="toast" role="status">{notice}</div>}
         {hasReport || isImporting || importResult.warnings.length > 0 || importResult.success ? (
           <ImportReportDialog
@@ -391,11 +416,17 @@ function App() {
         <div
           className="import-area"
           onDragOver={handleDragOver}
-          onDrop={handleDrop}
+          onDrop={(event) => {
+            setImportRefreshError('')
+            handleDrop(event)
+          }}
         >
           <input
             type="file"
-            onChange={handleFileSelect}
+            onChange={(event) => {
+              setImportRefreshError('')
+              handleFileSelect(event)
+            }}
             style={{display: 'none'}}
             id="report-import-file"
           />

@@ -193,8 +193,8 @@ async function submitReport(value) {
   await page.getByRole('heading', { name: 'Confira o resumo' }).waitFor()
 }
 
-async function trackReportFileReads() {
-  await page.evaluate(() => {
+async function trackReportFileReads(targetPage = page) {
+  await targetPage.evaluate(() => {
     window.__reportFileTextDescriptor = Object.getOwnPropertyDescriptor(File.prototype, 'text')
     const original = File.prototype.text
     window.__reportFileTextCalls = 0
@@ -205,8 +205,8 @@ async function trackReportFileReads() {
   })
 }
 
-async function stopTrackingReportFileReads() {
-  await page.evaluate(() => {
+async function stopTrackingReportFileReads(targetPage = page) {
+  await targetPage.evaluate(() => {
     if (window.__reportFileTextDescriptor) {
       Object.defineProperty(File.prototype, 'text', window.__reportFileTextDescriptor)
     } else {
@@ -777,6 +777,31 @@ try {
 
   const globalScenarios = [
     {
+      name: 'Importador global: arquivo acima de 64 KB rejeitado antes da leitura',
+      run: (targetPage) => check('Importador global: arquivo acima de 64 KB rejeitado antes da leitura', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const oversized = Buffer.from(JSON.stringify(globalReport))
+        const padded = Buffer.concat([oversized, Buffer.alloc(64 * 1024 + 1, 32)])
+        assert.ok(padded.byteLength > 64 * 1024)
+        await trackReportFileReads(targetPage)
+        try {
+          await targetPage.locator('#report-import-file').setInputFiles({
+            name: 'relatorio-global-grande-sintetico.json',
+            mimeType: 'application/json',
+            buffer: padded,
+          })
+          const dialog = targetPage.getByRole('dialog')
+          await dialog.getByRole('list').getByText(/limite m.ximo de 64 KB/i).waitFor()
+          assert.equal(await targetPage.evaluate(() => window.__reportFileTextCalls), 0)
+          assertNoDatabaseChanges(before, await getDatabaseSnapshot(targetPage))
+          await dialog.getByRole('button', { name: 'Cancelar' }).click()
+        } finally {
+          await stopTrackingReportFileReads(targetPage)
+        }
+        return 'arquivo maior que 64 KiB rejeitado sem chamar File.text() nem alterar o banco'
+      }),
+    },
+    {
       name: 'Importador global: selecao valida prepara previa sem gravar',
       run: (targetPage) => check('Importador global: selecao valida prepara previa sem gravar', async () => {
         const before = await getDatabaseSnapshot(targetPage)
@@ -852,6 +877,36 @@ try {
         await historyPanel.locator('summary').click()
         await historyPanel.getByText(globalReport.report_id).waitFor()
         return 'histórico da interface mostra o relatório sem recarga'
+      }),
+    },
+    {
+      name: 'Importador global: falha de atualizacao nao desfaz gravacao e permite recuperacao',
+      run: (targetPage) => check('Importador global: falha de atualizacao nao desfaz gravacao e permite recuperacao', async () => {
+        const before = await getDatabaseSnapshot(targetPage)
+        const dialog = await selectGlobalReport(targetPage, staleReport)
+        await targetPage.evaluate(() => {
+          const originalGetAll = IDBObjectStore.prototype.getAll
+          window.__restoreReportImportGetAll = () => { IDBObjectStore.prototype.getAll = originalGetAll }
+          IDBObjectStore.prototype.getAll = function (...args) {
+            if (this.name === 'records' && this.transaction.mode === 'readonly') {
+              throw new Error('Falha sintética ao atualizar após gravação')
+            }
+            return originalGetAll.apply(this, args)
+          }
+        })
+        await dialog.getByRole('button', { name: 'Confirmar importa\u00e7\u00e3o' }).click()
+        await dialog.getByText('Relat\u00f3rio importado com sucesso.').waitFor()
+        const updateAlert = targetPage.getByRole('alert').filter({ hasText: 'Relatório salvo; atualização pendente' })
+        await updateAlert.getByText(/Importa\u00e7\u00e3o gravada com sucesso/).waitFor()
+        await targetPage.evaluate(() => window.__restoreReportImportGetAll())
+        const afterCommit = await getDatabaseSnapshot(targetPage)
+        assertExpectedGlobalImportDelta(before, afterCommit, staleReport)
+        assert.equal(afterCommit.values.records.filter(({ key }) => key === `gemini-report:${staleReport.report_id}`).length, 1)
+        await dialog.getByRole('button', { name: 'Fechar' }).click()
+        await updateAlert.getByRole('button', { name: 'Atualizar interface' }).click()
+        await updateAlert.waitFor({ state: 'detached' })
+        assert.equal((await getDatabaseSnapshot(targetPage)).values.records.filter(({ key }) => key === `gemini-report:${staleReport.report_id}`).length, 1)
+        return 'gravação confirmada permaneceu como sucesso; atualização recuperada sem repetir importação'
       }),
     },
     {

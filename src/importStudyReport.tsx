@@ -1,5 +1,5 @@
 import { useCallback, useState } from 'react'
-import { parseStudyReportJson, type StudyReport } from './studyReport'
+import { parseStudyReportJson, studyReportLimits, type StudyReport } from './studyReport'
 import { previewStudyReport, importStudyReport as importStudyReportDb } from './studyReportDatabase'
 import type { OperationPlan } from './studyReportStore'
 
@@ -21,6 +21,9 @@ export function useImportReport() {
     setOperationPlan(undefined)
     setReport(undefined)
     try {
+      if (file.size > studyReportLimits.maxBytes) {
+        throw new Error('O relatório excede o limite máximo de 64 KB.')
+      }
       const text = await file.text()
       // Historical mode retains compatibility with reports produced by earlier versions.
       const parsedReport = parseStudyReportJson(text, { historical: true })
