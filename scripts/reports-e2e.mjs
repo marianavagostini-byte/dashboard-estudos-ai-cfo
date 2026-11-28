@@ -47,52 +47,14 @@ const types = {
 }
 const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)?.[1]
 assert.ok(csp, 'Content-Security-Policy não encontrada em public/_headers')
-const server = createServer((request, response) => {
-  let pathname
-  try {
-    pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
-  } catch {
-    response.writeHead(400).end()
-    return
-  }
-  let file = resolveRequestFile(pathname)
-  if (!file) {
-    response.writeHead(400).end()
-    return
-  }
-  if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
-  response.writeHead(200, {
-    'content-type': types[extname(file)] ?? 'application/octet-stream',
-    'cache-control': 'no-cache',
-    'content-security-policy': csp,
-  })
-  response.end(readFileSync(file))
-})
-await new Promise((resolveListen, reject) => {
-  server.once('error', reject)
-  server.listen(0, '127.0.0.1', resolveListen)
-})
-
-const address = server.address()
-assert.ok(address && typeof address === 'object')
-const origin = `http://127.0.0.1:${address.port}`
-const browser = await chromium.launch(process.env.CHROME
-  ? { executablePath: process.env.CHROME, headless: true }
-  : { channel: 'chrome', headless: true })
-const context = await browser.newContext()
+let server = null
+let origin = null
+let browser = null
+let context = null
+let page = null
 const results = []
-const page = await context.newPage()
 let dialogAction = 'accept'
 const dialogs = []
-page.on('dialog', async (dialog) => {
-  dialogs.push(dialog.message())
-  if (dialogAction === 'dismiss') await dialog.dismiss()
-  else await dialog.accept()
-})
-await context.route('**/*', (route) => {
-  if (new URL(route.request().url()).origin !== origin) return route.abort()
-  return route.continue()
-})
 
 function check(name, run) {
   return Promise.resolve()
@@ -299,6 +261,52 @@ async function addSyntheticRecords(records) {
 }
 
 try {
+  server = createServer((request, response) => {
+    let pathname
+    try {
+      pathname = decodeURIComponent(new URL(request.url, 'http://localhost').pathname)
+    } catch {
+      response.writeHead(400).end()
+      return
+    }
+    let file = resolveRequestFile(pathname)
+    if (!file) {
+      response.writeHead(400).end()
+      return
+    }
+    if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
+    response.writeHead(200, {
+      'content-type': types[extname(file)] ?? 'application/octet-stream',
+      'cache-control': 'no-cache',
+      'content-security-policy': csp,
+    })
+    response.end(readFileSync(file))
+  })
+  await new Promise((resolveListen, reject) => {
+    server.once('error', reject)
+    server.listen(0, '127.0.0.1', resolveListen)
+  })
+
+  const address = server.address()
+  assert.ok(address && typeof address === 'object')
+  origin = `http://127.0.0.1:${address.port}`
+  browser = await chromium.launch(process.env.CHROME
+    ? { executablePath: process.env.CHROME, headless: true }
+    : process.env.CI
+      ? { headless: true }
+      : { channel: 'chrome', headless: true })
+  context = await browser.newContext()
+  page = await context.newPage()
+  page.on('dialog', async (dialog) => {
+    dialogs.push(dialog.message())
+    if (dialogAction === 'dismiss') await dialog.dismiss()
+    else await dialog.accept()
+  })
+  await context.route('**/*', (route) => {
+    if (new URL(route.request().url()).origin !== origin) return route.abort()
+    return route.continue()
+  })
+
   await page.goto(`${origin}/`)
   await page.getByRole('button', { name: 'Configurações' }).waitFor()
 
@@ -1028,9 +1036,17 @@ try {
   console.error(`E2E interrompido: ${error instanceof Error ? error.message : String(error)}`)
   process.exitCode = 1
 } finally {
-  await context.close()
-  await browser.close()
-  await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()))
+  try {
+    await context?.close()
+  } finally {
+    try {
+      await browser?.close()
+    } finally {
+      if (server?.listening) {
+        await new Promise((resolveClose, reject) => server.close((error) => error ? reject(error) : resolveClose()))
+      }
+    }
+  }
 }
 const failed = results.filter(({ passed }) => !passed)
 console.log(`\nRelatórios E2E: ${results.length - failed.length} aprovados, ${failed.length} falhas.`)

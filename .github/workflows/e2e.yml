@@ -1,0 +1,41 @@
+name: Browser E2E
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-e2e:
+    runs-on: ubuntu-latest
+    env:
+      # Synthetic values keep cloud sync disabled from real project credentials in browser tests.
+      VITE_SUPABASE_URL: https://ci.invalid
+      VITE_SUPABASE_PUBLISHABLE_KEY: sb_publishable_ci_placeholder
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Install Playwright Chromium and system dependencies
+        run: npx playwright install --with-deps chromium
+      - name: Build production assets
+        run: npm run build
+      - name: Reports E2E (normal order)
+        run: npm run test:reports
+        env:
+          REPORTS_E2E_DIST: dist
+      - name: Reports E2E (reverse global scenario order)
+        run: npm run test:reports
+        env:
+          REPORTS_E2E_DIST: dist
+          REPORTS_E2E_GLOBAL_ORDER: reverse
+      - name: PWA E2E
+        run: npm run test:pwa
+        env:
+          PWA_E2E_DIST: dist

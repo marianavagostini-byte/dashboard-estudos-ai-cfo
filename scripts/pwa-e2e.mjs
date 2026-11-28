@@ -9,7 +9,7 @@ import { extname, join } from 'node:path'
 import { chromium } from 'playwright'
 
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.webmanifest': 'application/manifest+json', '.png': 'image/png', '.svg': 'image/svg+xml' }
-let root = 'dist'
+let root = process.env.PWA_E2E_DIST ?? 'dist'
 const csp = readFileSync('public/_headers', 'utf8').match(/Content-Security-Policy: (.*)/)[1]
 const server = createServer((req, res) => {
   const path = decodeURIComponent(new URL(req.url, 'http://x').pathname)
@@ -24,20 +24,29 @@ const server = createServer((req, res) => {
   res.writeHead(200, { 'content-type': types[extname(file)] ?? 'application/octet-stream', 'cache-control': 'no-cache', 'content-security-policy': csp })
   res.end(readFileSync(file))
 })
-await new Promise((resolve) => server.listen(4180, '127.0.0.1', resolve))
-const url = 'http://127.0.0.1:4180/'
-const profile = mkdtempSync(join(tmpdir(), 'pwa-e2e-'))
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+const address = server.address()
+if (!address || typeof address === 'string') throw new Error('Servidor E2E PWA não abriu uma porta TCP.')
+const url = `http://127.0.0.1:${address.port}/`
+let profile
+let nextBuild
 // CHROME=<caminho> usa um executável específico; sem ele, usa o Google Chrome instalado no computador.
-const launch = process.env.CHROME ? { executablePath: process.env.CHROME } : { channel: 'chrome' }
-const context = await chromium.launchPersistentContext(profile, { ...launch, headless: true })
-const page = context.pages()[0] ?? await context.newPage()
+const launch = process.env.CHROME
+  ? { executablePath: process.env.CHROME }
+  : process.env.CI ? {} : { channel: 'chrome' }
+let context
+let page
 const results = []
 const cspViolations = []
-page.on('console', (message) => { if (/Content Security Policy|Refused to/i.test(message.text())) cspViolations.push(message.text()) })
 const check = (name, ok, detail = '') => { results.push({ name, ok, detail }); console.log(`${ok ? 'OK  ' : 'FALHOU'} ${name}${detail ? ` — ${detail}` : ''}`) }
 const waitController = () => page.waitForFunction(() => navigator.serviceWorker.controller !== null, null, { timeout: 15000 })
 
 try {
+  profile = mkdtempSync(join(tmpdir(), 'pwa-e2e-'))
+  context = await chromium.launchPersistentContext(profile, { ...launch, headless: true })
+  page = context.pages()[0] ?? await context.newPage()
+  page.on('console', (message) => { if (/Content Security Policy|Refused to/i.test(message.text())) cspViolations.push(message.text()) })
+
   await page.goto(url)
   await page.evaluate(() => navigator.serviceWorker.ready)
   await waitController()
@@ -90,9 +99,10 @@ try {
   await context.setOffline(false)
 
   // Nova versão: outro build, mesmo endereço.
-  execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', 'dist-e2e-next', '--emptyOutDir'], { stdio: 'ignore' })
+  nextBuild = mkdtempSync(join(tmpdir(), 'pwa-e2e-build-'))
+  execFileSync(process.execPath, ['node_modules/vite/bin/vite.js', 'build', '--outDir', nextBuild, '--emptyOutDir'], { stdio: 'ignore' })
   const oldVersion = await page.evaluate(async () => (await caches.keys())[0])
-  root = 'dist-e2e-next'
+  root = nextBuild
   await page.evaluate(async () => (await navigator.serviceWorker.getRegistration()).update())
   await page.locator('.update-banner').waitFor({ timeout: 15000 })
   check('aviso de nova versão aparece e espera confirmação', await page.evaluate(async () => (await caches.keys()).length >= 1))
@@ -145,12 +155,17 @@ try {
     const dimensions = await page.evaluate(() => ({ viewport: document.documentElement.clientWidth, content: document.documentElement.scrollWidth }))
     check(`layout responsivo sem overflow horizontal em ${viewport.width}px`, dimensions.content <= dimensions.viewport, JSON.stringify(dimensions))
   }
-  check('a sessão temporária encerra sem dados pessoais alterados', await page.evaluate(() => location.origin === 'http://127.0.0.1:4180'))
+  check('a sessão temporária encerra sem dados pessoais alterados', await page.evaluate((expectedOrigin) => location.origin === expectedOrigin, new URL(url).origin))
 } catch (error) {
   check('execução', false, String(error))
 } finally {
-  await context.close(); server.close()
-  rmSync(profile, { recursive: true, force: true }); rmSync('dist-e2e-next', { recursive: true, force: true })
+  try {
+    await context?.close()
+  } finally {
+    await new Promise((resolveClose) => server.close(() => resolveClose()))
+    if (profile) rmSync(profile, { recursive: true, force: true })
+    if (nextBuild) rmSync(nextBuild, { recursive: true, force: true })
+  }
 }
 const failed = results.filter((r) => !r.ok).length
 console.log(`\n${results.length - failed} OK, ${failed} falha(s)`)
