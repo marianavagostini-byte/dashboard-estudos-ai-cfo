@@ -62,14 +62,20 @@ test('service worker não guarda dados privados nem assume sem confirmação', (
   assert.match(app, /import\.meta\.env\.PROD/, 'não registra em desenvolvimento')
 })
 
-test('cabeçalhos do Cloudflare: CSP restrita ao próprio site e ao projeto Supabase', () => {
+test('cabeçalhos do Cloudflare: CSP restrita ao próprio site e aos projetos Supabase', () => {
   const headers = read('public/_headers')
   const csp = headers.split('\n').find((line) => line.includes('Content-Security-Policy'))
   assert.ok(csp)
   assert.match(csp, /default-src 'self'/)
   assert.match(csp, /script-src 'self';/)
   assert.doesNotMatch(csp, /unsafe-eval/)
-  assert.match(csp, /connect-src 'self' https:\/\/ltyxsmatkkswlsixnvis\.supabase\.co;/)
+  assert.doesNotMatch(csp, /\*/)
+  const connectSrc = csp.match(/connect-src\s+([^;]+)/)?.[1]?.trim().split(/\s+/)
+  assert.deepEqual(connectSrc, [
+    "'self'",
+    'https://ltyxsmatkkswlsixnvis.supabase.co',
+    'https://wtsyevljwtdylsbjsdhr.supabase.co',
+  ])
   assert.match(csp, /frame-ancestors 'none'/)
   assert.match(headers, /\/sw\.js\n\s+Cache-Control: no-cache/)
   assert.match(headers, /\/index\.html\n\s+Cache-Control: no-cache/)
