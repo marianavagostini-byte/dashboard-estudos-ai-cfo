@@ -257,10 +257,21 @@ export async function seedInitialRoadmap(): Promise<void> {
   const request = store.index('type').getAll('topic')
   request.onsuccess = () => {
     const topics = request.result as StudyRecord[]
-    if (topics.length > 0) return
+    const existingTitles = new Set(topics.map((t) => t.title))
+    const allInitialPresent = initialTopics.every(
+      (topic) => existingTitles.has(topic.title),
+    )
+    if (allInitialPresent) return
     const now = new Date().toISOString()
     initialTopics.forEach((topic) => {
-      store.add({ ...topic, id: crypto.randomUUID(), createdAt: now, updatedAt: now })
+      if (!existingTitles.has(topic.title)) {
+        store.add({
+          ...topic,
+          id: crypto.randomUUID(),
+          createdAt: now,
+          updatedAt: now,
+        })
+      }
     })
   }
   await completeTransaction(transaction)

@@ -237,17 +237,63 @@ test('seedInitialRoadmap preserva registros existentes ao criar tópicos padrão
   })
 })
 
-test('seedInitialRoadmap não remove nem duplica tópicos em banco já preenchido', async () => {
+test('seedInitialRoadmap preserva registros e adiciona topicos em banco preenchido', async () => {
   const topic = { ...initialTopics[0], id: 'topic-duplicate-a', createdAt: timestamp, updatedAt: timestamp }
   const duplicate = { ...topic, id: 'topic-duplicate-b' }
   const fixture = createFakeIndexedDb([topic, duplicate])
+
   await withFakeIndexedDb(fixture, async () => {
     await settleWithin(seedInitialRoadmap())
-    assert.deepEqual(recordIds(fixture), ['topic-duplicate-a', 'topic-duplicate-b'])
+
+    assert.deepEqual(fixture.stores.records.get('topic-duplicate-a'), topic)
+    assert.deepEqual(fixture.stores.records.get('topic-duplicate-b'), duplicate)
+
+    const recordTitles = [...fixture.stores.records.values()].map((r) => r.title)
+
+    for (const title of initialTopics.map((t) => t.title)) {
+      const expectedCount = title === initialTopics[0].title ? 2 : 1
+      assert.equal(
+        recordTitles.filter((recordTitle) => recordTitle === title).length,
+        expectedCount,
+        `Quantidade incorreta para o topico: ${title}`,
+      )
+    }
+
     assert.deepEqual(fixture.events, ['complete'])
   })
 })
 
+test('seedInitialRoadmap adiciona topicos faltantes em banco parcialmente preenchido', async () => {
+  const partialTopics = initialTopics.slice(0, 5).map((topic, i) => ({
+    ...topic,
+    id: `partial-${i}`,
+    createdAt: timestamp,
+    updatedAt: timestamp,
+  }))
+
+  const fixture = createFakeIndexedDb(partialTopics)
+
+  await withFakeIndexedDb(fixture, async () => {
+    await settleWithin(seedInitialRoadmap())
+
+    const allRecords = [...fixture.stores.records.values()]
+    const allTitles = allRecords.map((r) => r.title)
+
+    for (const title of initialTopics.map((t) => t.title)) {
+      assert.equal(
+        allTitles.filter((recordTitle) => recordTitle === title).length,
+        1,
+        `Quantidade incorreta para o topico: ${title}`,
+      )
+    }
+
+    for (let i = 0; i < 5; i++) {
+      assert.deepEqual(fixture.stores.records.get(`partial-${i}`), partialTopics[i])
+    }
+
+    assert.deepEqual(fixture.events, ['complete'])
+  })
+})
 test('seedInitialRoadmap rejeita falha da transação e desfaz gravações parciais', async () => {
   const fixture = createFakeIndexedDb([], { failCommit: true })
   await withFakeIndexedDb(fixture, async () => {
