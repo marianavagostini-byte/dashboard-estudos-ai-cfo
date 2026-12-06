@@ -456,10 +456,12 @@ test('A2/A6: prévia e gravação da mesclagem coincidem, com datas comparadas p
 
 test('A2/A6: a prévia da mesclagem informa substituições e não promete ignorar registros que serão gravados', () => {
   const local = [fictitiousRecord('compartilhado')]
-  const newer = previewBackupImport(validateBackup(backupWith([
+  const backup = backupWith([
     fictitiousRecord('compartilhado', { updatedAt: laterTimestamp }),
-  ])), local, 'merge')
-  assert.equal(newer.imported, 1)
+  ])
+  const validatedBackup = validateBackup(backup)
+  const newer = previewBackupImport(validatedBackup, local, 'merge')
+assert.equal(newer.imported, 1)
   assert.equal(newer.updated, 1)
   assert.equal(newer.ignored, 0)
   assert.ok(newer.warnings.some((warning) => warning.includes('serão substituídos')))

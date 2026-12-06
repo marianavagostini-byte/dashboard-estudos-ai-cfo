@@ -13,8 +13,9 @@ async function load(path, replacements = []) {
 
 const catalog = await load('../src/studyCatalog.ts')
 const profilesModule = await load('../src/topicEvidenceProfiles.ts')
-const evidence = await load('../src/learningEvidence.ts', [['./studyCatalog', catalog.url], ['./topicEvidenceProfiles', profilesModule.url]])
-const reportModule = await load('../src/studyReport.ts', [['./studyCatalog', catalog.url], ['./learningEvidence', evidence.url]])
+const studyData = await load('../src/studyData.ts')
+const evidence = await load('../src/learningEvidence.ts', [['./studyCatalog', catalog.url], ['./studyData', studyData.url], ['./topicEvidenceProfiles', profilesModule.url]])
+const reportModule = await load('../src/studyReport.ts', [['./studyCatalog', catalog.url], ['./learningEvidence', evidence.url], ['./studyData', studyData.url]])
 
 const { findStudyTopic } = catalog.module
 const {

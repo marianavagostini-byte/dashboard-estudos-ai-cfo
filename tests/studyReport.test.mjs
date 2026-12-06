@@ -15,8 +15,16 @@ async function load(path, replacements = []) {
 const data = await load('../src/studyData.ts')
 const catalog = await load('../src/studyCatalog.ts')
 const profiles = await load('../src/topicEvidenceProfiles.ts')
-const evidence = await load('../src/learningEvidence.ts', [['./studyCatalog', catalog.url], ['./topicEvidenceProfiles', profiles.url]])
-const { module: reportApi } = await load('../src/studyReport.ts', [['./studyCatalog', catalog.url], ['./learningEvidence', evidence.url]])
+const evidence = await load('../src/learningEvidence.ts', [
+  ['./studyData', data.url],
+  ['./studyCatalog', catalog.url],
+  ['./topicEvidenceProfiles', profiles.url],
+])
+const { module: reportApi } = await load('../src/studyReport.ts', [
+  ['./studyData', data.url],
+  ['./studyCatalog', catalog.url],
+  ['./learningEvidence', evidence.url],
+])
 const {
   validateStudyReport, parseStudyReportJson, computeReportFingerprint, canonicalStudyReportContent,
   reportHelpLevels, studyReportLimits,

@@ -25,8 +25,16 @@ const databaseUrl = await transpile('../src/studyDatabase.ts', [
   ['./studyCatalog', studyCatalogUrl], ['./studyTopicSession', topicSessionUrl], ['./studySession', studySessionUrl],
 ])
 const profilesUrl = await transpile('../src/topicEvidenceProfiles.ts')
-const evidenceUrl = await transpile('../src/learningEvidence.ts', [['./studyCatalog', studyCatalogUrl], ['./topicEvidenceProfiles', profilesUrl]])
-const reportUrl = await transpile('../src/studyReport.ts', [['./studyCatalog', studyCatalogUrl], ['./learningEvidence', evidenceUrl]])
+const evidenceUrl = await transpile('../src/learningEvidence.ts', [
+  ['./studyData', studyDataUrl],
+  ['./studyCatalog', studyCatalogUrl],
+  ['./topicEvidenceProfiles', profilesUrl],
+])
+const reportUrl = await transpile('../src/studyReport.ts', [
+  ['./studyData', studyDataUrl],
+  ['./studyCatalog', studyCatalogUrl],
+  ['./learningEvidence', evidenceUrl],
+])
 const syncUrl = await transpile('../src/syncEngine.ts', [['./studyData', studyDataUrl]])
 const storeUrl = await transpile('../src/studyReportStore.ts', [
   ['./studyData', studyDataUrl], ['./catalogProgress', catalogProgressUrl], ['./studyCatalog', studyCatalogUrl],

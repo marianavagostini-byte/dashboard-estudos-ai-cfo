@@ -54,8 +54,8 @@ async function readAllRecords(): Promise<StudyRecord[]> {
 interface PreparedReport { report: StudyReport; fingerprint: string }
 
 /** Validação estrita e SHA-256, sempre fora de qualquer transação. */
-async function prepareReport(input: unknown): Promise<PreparedReport> {
-  const report = typeof input === 'string' ? parseStudyReportJson(input) : validateStudyReport(input)
+async function prepareReport(input: unknown, options: { allowFreeStudies?: boolean } = {}): Promise<PreparedReport> {
+  const report = typeof input === 'string' ? parseStudyReportJson(input) : validateStudyReport(input, { allowFreeStudies: options.allowFreeStudies })
   return { report, fingerprint: await computeReportFingerprint(report) }
 }
 
@@ -63,11 +63,12 @@ const previewConfirmationId = (topicId: string) => `${confirmationRecordPrefix}$
 
 export interface OperationOptions {
   confirmCompletion?: readonly string[]
+  allowFreeStudies?: boolean
 }
 
 /** Prévia somente leitura: avaliação com histórico completo, plano de status e token. */
 export async function previewStudyReport(input: unknown, options: OperationOptions = {}): Promise<OperationPlan> {
-  const { report, fingerprint } = await prepareReport(input)
+  const { report, fingerprint } = await prepareReport(input, { allowFreeStudies: options.allowFreeStudies })
   const now = new Date()
   return planStudyReportOperation({
     records: await readAllRecords(), report, fingerprint,

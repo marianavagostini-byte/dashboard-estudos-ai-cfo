@@ -1,5 +1,5 @@
 import type { StudyRecord } from './studyData'
-import { getCatalogTopicRecord } from './studyData'
+import { getCatalogTopicRecord, isFreeTopicRecord } from './studyData'
 import {
   curriculumAreas,
   studyCatalog,
@@ -271,7 +271,13 @@ export function getCatalogTotals(): CatalogTotals {
   const principal = count('principal')
   const suplementar = count('suplementar')
   const paralela = count('paralela')
-  return { principal, suplementar, paralela, catalogo: principal + suplementar + paralela }
+  const catalogo = principal + suplementar + paralela
+  return { principal, suplementar, paralela, catalogo }
+}
+
+/** Conta tópicos livres em um conjunto de registros do banco de dados. */
+export function countRecordedFreeTopics(records: readonly StudyRecord[]): number {
+  return records.filter((record) => isFreeTopicRecord(record)).length
 }
 
 export function getCatalogTopicStatus(

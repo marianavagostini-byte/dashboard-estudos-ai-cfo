@@ -27,7 +27,7 @@ export function useImportReport() {
       const text = await file.text()
       // Historical mode retains compatibility with reports produced by earlier versions.
       const parsedReport = parseStudyReportJson(text, { historical: true })
-      const plan = await previewStudyReport(text)
+      const plan = await previewStudyReport(text, { allowFreeStudies: true })
       setReport(parsedReport)
       setOperationPlan(plan)
       if (plan.outcome === 'ja_importado') {

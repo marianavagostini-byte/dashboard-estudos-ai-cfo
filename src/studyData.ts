@@ -199,6 +199,40 @@ export function normalizeTitle(title: string): string {
   return normalized
 }
 
+export function normalizeFreeTopicId(title: string): string {
+  const normalized = title.normalize('NFC').trim().toLowerCase()
+  return `livre-${normalized.replace(/\s+/g, '-').replace(/[-]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/^-|-$/, '')}`
+}
+
+/** Verifica se o ID de um registro pertence a um tópico livre. */
+export function isFreeTopicId(id: string): boolean {
+  return id.startsWith('livre-')
+}
+
+/** Extrai o título original do ID de um tópico livre. */
+export function extractFreeTopicTitle(freeTopicId: string): string {
+  const titlePart = freeTopicId.replace(/^livre-/, '')
+  return titlePart.replace(/-/g, ' ')
+}
+
+/** Verifica se um registro de roadmapStage é um tópico livre. */
+export function isFreeTopicRecord(record: StudyRecord): boolean {
+  return record.type === 'roadmapStage' && isFreeTopicId(record.data.topicId)
+}
+
+/** Obtém o ID do tópico livre a partir de um registro. */
+export function getFreeTopicIdFromRecord(record: StudyRecord): string | undefined {
+  if (isFreeTopicRecord(record)) return record.data.topicId
+  return undefined
+}
+
+/** Procura um registro de tópico livre entre os registros. */
+export function findFreeTopicRecord(
+  records: readonly StudyRecord[],
+  topicId: string
+): StudyRecord | undefined {
+  return records.find((record) => isFreeTopicRecord(record) && record.data.topicId === topicId)
+}
 export function sortTopics<T extends StudyRecord>(topics: readonly T[]): T[] {
   return [...topics].sort((left, right) =>
     Number(left.data.position || 9999) - Number(right.data.position || 9999)
@@ -726,7 +760,7 @@ export function planBackupMerge(
     }
     const incomingTime = parseTimestamp(record.updatedAt)
     const localTime = parseTimestamp(local.updatedAt)
-    const isNewer = !Number.isNaN(incomingTime) && !Number.isNaN(localTime) && incomingTime > localTime
+    const isNewer = !Number.isNaN(incomingTime) && (Number.isNaN(localTime) || incomingTime > localTime)
     if (isNewer && !heldByOther) plan.updated.push(record)
     else plan.ignored.push(record)
   }
