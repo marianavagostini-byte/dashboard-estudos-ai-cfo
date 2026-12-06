@@ -27,8 +27,8 @@ export function useImportReport() {
       }
       const text = await file.text()
       // Historical mode retains compatibility with reports produced by earlier versions.
-      const parsedReport = parseStudyReportJson(text, { historical: true, allowFreeStudies: true })
-      const plan = await previewStudyReport(text, { allowFreeStudies: true })
+      const parsedReport = parseStudyReportJson(text, { historical: true, allowFreeStudies })
+      const plan = await previewStudyReport(text, { allowFreeStudies })
       setReport(parsedReport)
       setOperationPlan(plan)
       if (plan.outcome === 'ja_importado') {
@@ -72,7 +72,7 @@ export function useImportReport() {
     if (!report || !operationPlan || operationPlan.outcome === 'ja_importado') return
     setIsImporting(true)
     try {
-      const result = await importStudyReportDb(report, { approvedByUser: true, previewToken: operationPlan.token, allowFreeStudies: true })
+      const result = await importStudyReportDb(report, { approvedByUser: true, previewToken: operationPlan.token, allowFreeStudies })
       setImportResult({
         success: result.outcome === 'aplicar',
         warnings: result.warnings,
