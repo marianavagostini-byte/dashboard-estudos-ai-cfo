@@ -55,7 +55,9 @@ interface PreparedReport { report: StudyReport; fingerprint: string }
 
 /** Validação estrita e SHA-256, sempre fora de qualquer transação. */
 async function prepareReport(input: unknown, options: { allowFreeStudies?: boolean } = {}): Promise<PreparedReport> {
-  const report = typeof input === 'string' ? parseStudyReportJson(input) : validateStudyReport(input, { allowFreeStudies: options.allowFreeStudies })
+  const report = typeof input === 'string'
+    ? parseStudyReportJson(input, { allowFreeStudies: options.allowFreeStudies, historical: true })
+    : validateStudyReport(input, { allowFreeStudies: options.allowFreeStudies })
   return { report, fingerprint: await computeReportFingerprint(report) }
 }
 
@@ -166,7 +168,7 @@ async function commit(prepared: PreparedReport | null, options: CommitOptions): 
 
 /** Importa um relatório v3 (e, se pedido, confirma conclusões) numa única transação. */
 export async function importStudyReport(input: unknown, options: CommitOptions): Promise<OperationResult> {
-  const prepared = await prepareReport(input)
+  const prepared = await prepareReport(input, { allowFreeStudies: options.allowFreeStudies })
   return commit(prepared, options)
 }
 

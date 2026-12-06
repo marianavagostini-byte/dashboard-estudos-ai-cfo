@@ -201,7 +201,11 @@ export function normalizeTitle(title: string): string {
 
 export function normalizeFreeTopicId(title: string): string {
   const normalized = title.normalize('NFC').trim().toLowerCase()
-  return `livre-${normalized.replace(/\s+/g, '-').replace(/[-]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/^-|-$/, '')}`
+  // Se o título já começar com "livre-", remover o prefixo para evitar duplicação,
+  // normalizar a parte restante e retomar o prefixo.
+  const livrePrefix = 'livre-'
+  const stripped = normalized.startsWith(livrePrefix) ? normalized.slice(livrePrefix.length) : normalized
+  return `livre-${stripped.replace(/\s+/g, '-').replace(/[-]+/g, '-').replace(/[^a-z0-9-]/g, '').replace(/^-|-$/, '')}`
 }
 
 /** Verifica se o ID de um registro pertence a um tópico livre. */
