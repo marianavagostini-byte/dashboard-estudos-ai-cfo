@@ -14,7 +14,7 @@ export function useImportReport() {
   const [importResult, setImportResult] = useState<ImportReportResult>({ success: false, warnings: [] })
   const [operationPlan, setOperationPlan] = useState<OperationPlan>()
   const [report, setReport] = useState<StudyReport>()
-  const [allowFreeStudies, setAllowFreeStudies] = useState(true)
+  const allowFreeStudies = true
 
   const handleFile = useCallback(async (file: File) => {
     setIsImporting(true)
@@ -27,8 +27,8 @@ export function useImportReport() {
       }
       const text = await file.text()
       // Historical mode retains compatibility with reports produced by earlier versions.
-      const parsedReport = parseStudyReportJson(text, { historical: true, allowFreeStudies: allowFreeStudies })
-      const plan = await previewStudyReport(text, { allowFreeStudies: allowFreeStudies })
+      const parsedReport = parseStudyReportJson(text, { historical: true, allowFreeStudies: true })
+      const plan = await previewStudyReport(text, { allowFreeStudies: true })
       setReport(parsedReport)
       setOperationPlan(plan)
       if (plan.outcome === 'ja_importado') {
@@ -72,7 +72,7 @@ export function useImportReport() {
     if (!report || !operationPlan || operationPlan.outcome === 'ja_importado') return
     setIsImporting(true)
     try {
-      const result = await importStudyReportDb(report, { approvedByUser: true, previewToken: operationPlan.token, allowFreeStudies: allowFreeStudies })
+      const result = await importStudyReportDb(report, { approvedByUser: true, previewToken: operationPlan.token, allowFreeStudies: true })
       setImportResult({
         success: result.outcome === 'aplicar',
         warnings: result.warnings,
@@ -89,7 +89,7 @@ export function useImportReport() {
     } finally {
       setIsImporting(false)
     }
-  }, [operationPlan, report, allowFreeStudies])
+  }, [operationPlan, report])
 
   const cancelImport = useCallback(() => {
     setImportResult({ success: false, warnings: [] })
