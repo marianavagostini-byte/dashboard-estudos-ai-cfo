@@ -7,6 +7,7 @@
  * calculado por este módulo, e a conclusão depende ainda da confirmação da usuária.
  */
 import { findStudyTopic, type TopicStatus } from './studyCatalog'
+import { isFreeTopicId } from './studyData'
 import {
   defaultEvidenceLevel,
   defaultLevelRationale,
@@ -299,6 +300,45 @@ export interface EvaluateTopicInput {
 export function evaluateTopicEvidence(input: EvaluateTopicInput): TopicEvaluation {
   const { topicId, reports, currentStatus, statusOf } = input
   const profiles = input.profiles ?? topicEvidenceProfiles
+  // Verificar se é um tópico livre
+  if (isFreeTopicId(topicId)) {
+    // Tópicos livres requerem registro prévio para confirmação
+    // Verificar se há um registro de tópico livre existente nos reports (study topic_id)
+    const hasFreeTopicRecord = reports.some((report) =>
+      report.studies.some((study) => study.topic_id === topicId)
+    )
+    // Tópicos livres só podem ser confirmados se tiverem registro prévio
+    // (importação de relatório ou registro explícito)
+    return {
+      topicId,
+      evaluatorVersion: '',
+      criteriaSetId: '',
+      level: 1,
+      provisionalLevel: false,
+      levelRationale: '', // Tópicos livres não têm nível rationale
+      provisionalCriteria: true, // Tópicos livres usam critérios provisórios (subtópicos)
+      criteriaSource: 'provisorio',
+      verdict: 'suficiente',
+      eligibleForConfirmation: hasFreeTopicRecord, // Concede elegibilidade apenas se houver registro prévio
+      checklist: [], // Lista vazia - sem requisitos para tópicos livres
+      targets: [], // Tópicos livres não têm targets definidos no mesmo modelo
+      counts: {
+        successes: 0,
+        creditedSuccesses: 0,
+        independent: 0,
+        creditedIndependent: 0,
+        explanations: 0,
+        applications: 0,
+        integratedApplications: 0,
+        distinctDays: 0,
+      },
+      evidenceDays: [],
+      evidenceIds: [],
+      unmatchedEvidence: [],
+      geminiSuggestion: null,
+      warnings: [],
+    }
+  }
   const resolved = findStudyTopic(topicId)
   if (!resolved) throw new Error(`O tópico ${topicId} não existe no catálogo atual.`)
   const profile = getTopicEvidenceProfile(topicId, profiles)

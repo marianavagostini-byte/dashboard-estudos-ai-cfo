@@ -1,4 +1,4 @@
-/*
+/*!
  * Persistência dos relatórios v3: funções puras (sem IndexedDB).
  *
  * Monta os registros imutáveis (relatório e confirmação de conclusão), lê o histórico
@@ -11,14 +11,13 @@
  * - Um tópico concluído nunca é rebaixado.
  * - Nenhuma conclusão acontece sem pedido explícito da usuária e veredito suficiente.
  */
-import { getCatalogTopicRecord, setCatalogTopicStatus, type StudyRecord } from './studyData'
+import { getCatalogTopicRecord, setCatalogTopicStatus, type StudyRecord, isFreeTopicId, extractFreeTopicTitle, findFreeTopicRecord } from './studyData'
 import { getCatalogTopicStatus } from './catalogProgress'
 import { findStudyTopic, type TopicStatus } from './studyCatalog'
 import { evaluateTopicEvidence, planTopicStatusChange, type TopicEvaluation } from './learningEvidence'
 import { canonicalStudyReportContent, computeReportFingerprintSync, validateStudyReport, type StudyReport } from './studyReport'
 import { recordSignature, stableStringify } from './syncEngine'
 import type { TopicEvidenceProfile } from './topicEvidenceProfiles'
-
 export const reportRecordPrefix = 'gemini-report:'
 export const confirmationRecordPrefix = 'topic-completion:'
 export const reportRecordKind = 'studyReportV3'
@@ -254,7 +253,18 @@ export function findCompletionConflicts(records: readonly StudyRecord[]): Comple
 
 export type PrerequisitesOf = (topicId: string) => readonly string[] | undefined
 
-const catalogPrerequisites: PrerequisitesOf = (topicId) => findStudyTopic(topicId)?.topic.prerequisites ?? (findStudyTopic(topicId) ? [] : undefined)
+const catalogPrerequisites: PrerequisitesOf = (topicId) => {
+  if (isFreeTopicId(topicId)) {
+    // Validar formato do ID livre: livre- seguido de caracteres lowercase, números ou hífens
+    const freePart = topicId.replace(/^livre-/, '')
+    if (!freePart || !/^[a-z0-9-]+$/.test(freePart) || /^-|-$/.test(freePart)) {
+      return undefined // ID livre inválido, vazil ou com caracteres especiais
+    }
+    return [] // Tópicos livres não têm pré-requisitos
+  }
+  const resolved = findStudyTopic(topicId)
+  return resolved?.topic.prerequisites ?? (resolved ? [] : undefined)
+}
 
 /**
  * Valida as dependências dos tópicos a concluir (incluindo pré-requisitos indiretos) e
@@ -360,6 +370,11 @@ export interface PlanOperationInput {
 }
 
 function topicMeta(topicId: string) {
+  // Verificar se é um tópico livre
+  if (isFreeTopicId(topicId)) {
+    const title = extractFreeTopicTitle(topicId)
+    return { id: topicId, title, phaseId: 'livres', subjectId: 'livres' }
+  }
   const resolved = findStudyTopic(topicId)!
   return { id: resolved.topic.id, title: resolved.topic.title, phaseId: resolved.phase.id, subjectId: resolved.subject.id }
 }
@@ -417,6 +432,19 @@ export function planStudyReportOperation(input: PlanOperationInput): OperationPl
   const projected = new Map<string, TopicStatus>()
   const statusOf = (topicId: string) => projected.get(topicId) ?? currentStatus(topicId)
   const evaluate = (topicId: string) => evaluateTopicEvidence({ topicId, reports, currentStatus: currentStatus(topicId), statusOf, profiles })
+
+  // Verificar se tópicos livres têm registro existente (apenas para confirmação isolada,
+  // sem relatório). Importações com relatório são permitidas para criar o registro.
+  if (report === null && input.confirmCompletion.some((topicId) => isFreeTopicId(topicId))) {
+    for (const topicId of input.confirmCompletion) {
+      if (isFreeTopicId(topicId)) {
+        const freeTopicRecord = findFreeTopicRecord(records, topicId)
+        if (!freeTopicRecord) {
+          throw new Error(`Tópico livre "${topicId}" não encontrado nos registros. Importe um relatório com este tópico primeiro para registrá-lo, ou registre-o explicitamente.`)
+        }
+      }
+    }
+  }
 
   const evaluations = new Map<string, TopicEvaluation>()
   const statusChanges: StatusChange[] = []

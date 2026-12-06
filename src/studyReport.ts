@@ -7,6 +7,7 @@
  */
 import { findStudyTopic } from './studyCatalog'
 import { getTopicEvidenceTargets } from './learningEvidence'
+import { isFreeTopicId, normalizeFreeTopicId } from './studyData'
 
 export const reportHelpLevels = ['Independente', 'Dica leve', 'Orientação guiada', 'Apoio completo'] as const
 export type ReportHelpLevel = (typeof reportHelpLevels)[number]
@@ -85,6 +86,7 @@ export interface StudyReportValidationOptions {
    * o catálogo atual nem datas futuras. Usado para reavaliar evidências depois que o
    * catálogo ou os critérios mudarem, sem descartar o histórico.
    */
+allowFreeStudies?: boolean
   historical?: boolean
 }
 
@@ -183,11 +185,47 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
     onlyKeys(value, ['subject_id', 'topic_id', 'subtopics', 'content_studied', 'consolidated', 'difficulties', 'exercises', 'demonstrations', 'suggested_status', 'justification'], label)
     const subjectId = text(value.subject_id, `${label}.subject_id`, 200)
     const topicId = text(value.topic_id, `${label}.topic_id`, 200)
-    const resolved = strict ? findStudyTopic(topicId) : undefined
-    if (strict && !resolved) throw new Error(`${label}.topic_id “${topicId}” não existe no catálogo atual.`)
-    if (resolved && resolved.subject.id !== subjectId) throw new Error(`${label}.subject_id não corresponde ao tópico informado.`)
-    const catalogSubtopics = new Map((resolved?.topic.subtopics ?? []).map(({ id, title }) => [id, title]))
-    const officialCriteria = new Set(strict ? getTopicEvidenceTargets(topicId).criteria.map(({ id }) => id) : [])
+    const catalogEntry = findStudyTopic(topicId)
+    let resolvedTopic = catalogEntry?.topic
+
+    if (!resolvedTopic) {
+      if (strict && !options.allowFreeStudies) {
+        throw new Error(`${label}.topic_id “${topicId}” não existe no catálogo atual.`)
+      }
+
+      if (options.allowFreeStudies) {
+        resolvedTopic = {
+          id: normalizeFreeTopicId(topicId),
+          title: topicId,
+          subtopics: [],
+        }
+      }
+    }
+
+    // Determinar o topic_id a retornar no relatório:
+    // - Se o tópico resolvido for livre (ID começa com "livre-"), usar o ID normalizado
+    // - Caso contrário, manter o topic_id original
+    const reportTopicId = isFreeTopicId(resolvedTopic?.id ?? '') ? resolvedTopic!.id : topicId
+
+    if (catalogEntry && catalogEntry.subject.id !== subjectId) {
+      throw new Error(`${label}.subject_id não corresponde ao tópico informado.`)
+    }
+
+    const isFreeTopic = resolvedTopic
+      ? isFreeTopicId(resolvedTopic.id)
+      : false
+
+    const catalogSubtopics = new Map<string, string>(
+      resolvedTopic && !isFreeTopic
+        ? resolvedTopic.subtopics.map(({ id, title }): [string, string] => [id, title])
+        : []
+    )
+
+    const officialCriteria = new Set(
+      strict && resolvedTopic && !isFreeTopic
+        ? getTopicEvidenceTargets(topicId).criteria.map(({ id }) => id)
+        : []
+    )
 
     if (!Array.isArray(value.subtopics) || value.subtopics.length === 0) throw new Error(`${label}.subtopics deve listar pelo menos um subtópico estudado.`)
     const subtopics = value.subtopics.map((item, subIndex) => {
@@ -196,7 +234,7 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       onlyKeys(item, ['id', 'title', 'coverage'], subLabel)
       const id = text(item.id, `${subLabel}.id`, 200)
       const title = text(item.title, `${subLabel}.title`, 200)
-      if (strict) {
+      if (strict && !isFreeTopic) {
         const catalogTitle = catalogSubtopics.get(id)
         if (catalogTitle === undefined) throw new Error(`${subLabel}.id “${id}” não pertence ao tópico ${topicId}.`)
         if (normalizeTitle(catalogTitle) !== normalizeTitle(title)) {
@@ -209,7 +247,7 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
     if (coveredIds.size !== subtopics.length) throw new Error(`${label}.subtopics contém subtópicos repetidos.`)
 
     const checkTargets = (subtopicIds: string[], criteria: string[], itemLabel: string) => {
-      if (!strict) return
+      if (!strict || isFreeTopic) return
       for (const id of subtopicIds) {
         if (!catalogSubtopics.has(id)) throw new Error(`${itemLabel}.subtopics: “${id}” não pertence ao tópico ${topicId}.`)
         if (!coveredIds.has(id)) throw new Error(`${itemLabel}.subtopics: “${id}” precisa constar em ${label}.subtopics.`)
@@ -274,7 +312,7 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
 
     return {
       subject_id: subjectId,
-      topic_id: topicId,
+      topic_id: reportTopicId,
       subtopics,
       content_studied: textList(value.content_studied, `${label}.content_studied`),
       consolidated: textList(value.consolidated, `${label}.consolidated`),
@@ -292,7 +330,7 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
     if (!isObject(input.next_step)) throw new Error('next_step deve ser um objeto ou null.')
     onlyKeys(input.next_step, ['topic_id', 'description'], 'next_step')
     const topicId = text(input.next_step.topic_id, 'next_step.topic_id', 200)
-    if (strict && !findStudyTopic(topicId)) throw new Error(`next_step.topic_id “${topicId}” não existe no catálogo atual.`)
+    if (strict && !findStudyTopic(topicId) && !isFreeTopicId(topicId)) throw new Error(`next_step.topic_id “${topicId}” não existe no catálogo atual.`)
     nextStep = { topic_id: topicId, description: text(input.next_step.description, 'next_step.description') }
   }
 
