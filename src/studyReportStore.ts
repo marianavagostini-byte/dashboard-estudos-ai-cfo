@@ -377,7 +377,8 @@ function topicMeta(topicId: string) {
     const title = extractFreeTopicTitle(topicId)
     return { id: topicId, title, phaseId: 'livres', subjectId: 'livres' }
   }
-  const resolved = findStudyTopic(topicId)!
+  const resolved = findStudyTopic(topicId)
+  if (!resolved) return { id: topicId, title: topicId, phaseId: 'livres', subjectId: 'livres' }
   return { id: resolved.topic.id, title: resolved.topic.title, phaseId: resolved.phase.id, subjectId: resolved.subject.id }
 }
 

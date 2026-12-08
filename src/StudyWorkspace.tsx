@@ -20,6 +20,7 @@ import {
   loadSettings,
   saveRoadmapStageStatus,
   saveReviewedStage,
+  saveRecord,
 } from './studyDatabase'
 import { learningRoadmap, roadmapStages } from './learningRoadmap'
 import { getStudyLesson } from './studyCurriculum'
@@ -1172,6 +1173,38 @@ export function StudyWorkspace({
       <button className={`view-switch-button${roadmapView === 'legacy' ? ' active' : ''}`} type="button" role="tab" aria-selected={roadmapView === 'legacy'} onClick={() => selectRoadmapView('legacy')}>Roteiro legado · teoria e revisão</button>
     </div>
   )
+
+
+  if (section === 'livres') {
+    const { reports } = loadStoredReports(records)
+    const free = new Map<string, { title: string; content: string[]; subtopics: string[]; next: string; history: string[] }>()
+    for (const report of reports) for (const study of report.studies) {
+      if (findStudyTopic(study.topic_id)) continue
+      const cur = free.get(study.topic_id) ?? { title: study.topic_id, content: [], subtopics: [], next: '', history: [] }
+      cur.content.push(...study.content_studied)
+      cur.subtopics.push(...study.subtopics.map((x) => `${x.title} (${x.coverage})`))
+      if (report.next_step?.topic_id === study.topic_id) cur.next = report.next_step.description
+      cur.history.push(report.report_id)
+      free.set(study.topic_id, cur)
+    }
+    const checkins = records.filter((r) => r.data.kind === 'free-checkin')
+    return (
+      <div className="workspace-stack"><section className="dashboard-panel">
+        <div className="section-heading"><div><span className="eyebrow">Estudos Livres</span><h3>Tópicos livres</h3></div><strong>{free.size} tópico(s)</strong></div>
+        {[...free.entries()].map(([id, t]) => (
+          <article key={id} className="resource-card">
+            <strong>{t.title}</strong>
+            <span>Conteúdo: {t.content.join('; ')}</span>
+            <span>Subtópicos: {t.subtopics.join(', ')}</span>
+            {t.next && <span>Próximo passo: {t.next}</span>}
+            <span>Histórico: {t.history.length} relatório(s) · {checkins.filter((c) => c.data.topicId === id).length} check-in(s)</span>
+            <button className="small-button" type="button" onClick={() => void saveRecord({ id: `free-checkin:${id}:${Date.now()}`, type: 'session', title: `Check-in — ${t.title}`, data: { kind: 'free-checkin', topicId: id, at: new Date().toISOString() }, createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() }).then(refresh).then(() => notify('Check-in registrado.'))}>Registrar avanço</button>
+          </article>
+        ))}
+        {free.size === 0 && <p className="muted-note">Nenhum tópico livre ainda. Importe um relatório com tópico fora do catálogo.</p>}
+      </section></div>
+    )
+  }
 
   if (section === 'settings') {
     return <SettingsPanel records={records} notify={notify} refresh={refresh} />
