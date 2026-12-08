@@ -1,38 +1,57 @@
-﻿# Study Dashboard — AI Personal CFO
+![Dashboard de Estudos](docs/images/cover.svg)
 
-## Project Overview
+# Dashboard de Estudos
 
-A personal study management application designed to organize programming learning paths and track learning progress through a structured roadmap. The application provides tools to manage study topics, monitor progress, organize learning prerequisites, and maintain study data.
+**Personal study tracker with structured roadmap, local persistence, and optional cloud sync.**
+
+![React](https://img.shields.io/badge/React-20232A?style=flat-square&logo=react&logoColor=61DAFB)
+![TypeScript](https://img.shields.io/badge/TypeScript-3178C6?style=flat-square&logo=typescript&logoColor=white)
+![Vite](https://img.shields.io/badge/Vite-646CFF?style=flat-square&logo=vite&logoColor=white)
+![Supabase](https://img.shields.io/badge/Supabase-3ECF8E?style=flat-square&logo=supabase&logoColor=white)
+
+**Status:** Active development · **Live app:** https://dashboard-estudos-ai-cfo.marianavagostini.workers.dev/
+
+## Visual Preview
+
+![Overview](docs/assets/overview.png)
+
+![Roadmap](docs/assets/roadmap.png)
+
+![Project milestones](docs/assets/project-milestones.png)
 
 ## Key Features
 
-- 21 modules and 84 stages in a structured learning roadmap
-- Study progress tracking and topic status management
-- Prerequisite-based learning organization
-- Local data persistence using IndexedDB
-- Data import and export for backup and recovery
-- Modular application architecture
-
-## Technology Stack
-
-- **Frontend:** React, TypeScript, JavaScript, Vite
-- **Database:** IndexedDB
-- **Cloud Synchronization:** Optional Supabase integration
-- **Version Control:** Git and GitHub
+- **Implemented:** 21 modules and 84 stages in a structured learning roadmap
+- **Implemented:** study progress tracking and topic status management
+- **Implemented:** prerequisite-based learning organization
+- **Implemented:** local persistence with IndexedDB and import/export backup
+- **Implemented:** PWA manifest, service worker, and offline navigation fallback
+- **Implemented:** optional Supabase synchronization when configured and authenticated
 
 ## Architecture
 
-The application uses a modular structure that separates roadmap definitions, data persistence, progress management, and optional cloud synchronization. This separation helps keep the application organized and makes individual responsibilities easier to maintain.
+![Architecture](docs/images/architecture.svg)
+
+```mermaid
+flowchart LR
+    User --> ReactUI[React + TypeScript UI]
+    ReactUI --> State[Roadmap and progress state]
+    State --> IndexedDB[(IndexedDB)]
+    State -. optional sync .-> Supabase[(Supabase)]
+```
+
+## How It Works
+
+1. The user opens a roadmap module and updates stage progress.
+2. React components render roadmap, milestones, and settings views.
+3. Study data persists locally in IndexedDB, so core use works offline.
+4. When Supabase is configured, data can synchronize across devices.
+
+![Stage details](docs/assets/stage-details.png)
+
+![Settings](docs/assets/settings.png)
 
 ## Getting Started
-
-### Prerequisites
-
-- Node.js 20 or later
-- npm
-- A modern browser with IndexedDB support
-
-Clone the repository and install the dependencies:
 
 ```bash
 git clone https://github.com/marianavagostini-byte/dashboard-estudos-ai-cfo.git
@@ -41,21 +60,9 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173/` in your browser to access the application.
-
-### Production Build
-
-To generate the production build, run:
-
-```bash
-npm run build
-```
-
-The generated production assets are placed in the `dist/` directory.
+Open `http://localhost:5173/`.
 
 ## Testing
-
-The repository provides the following test commands:
 
 ```bash
 npm test
@@ -63,51 +70,10 @@ npm run test:pwa
 npm run test:reports
 ```
 
-Run these commands to execute the corresponding test suites. Test results should be verified from the actual execution output.
+## Configuration
 
-## Data and Synchronization
+Optional Supabase sync uses `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY`. Never use a service-role key in the browser.
 
-**Local persistence:** The application uses IndexedDB as its primary local data storage. Core study management functionality operates in the browser without requiring a cloud service. Data import and export support backup and recovery.
+## Author
 
-**Cloud synchronization:** Supabase synchronization is optional and requires configuration through the following environment variables:
-
-- `VITE_SUPABASE_URL`
-- `VITE_SUPABASE_PUBLISHABLE_KEY`
-
-Synchronization requires a configured and authenticated environment. Production end-to-end synchronization has not been independently validated.
-
-## PWA and Offline
-
-The project includes Progressive Web App (PWA) functionality:
-
-- Web app manifest
-- Service worker
-- Static asset caching
-- Offline navigation fallback
-- Content Security Policy and security headers
-
-The service worker handles application assets and offline navigation behavior. It does not replace IndexedDB as the application's local persistence mechanism.
-
-## Deployment
-
-The repository includes configuration for static deployment through Cloudflare Pages and a Vite base-path adjustment for GitHub Actions builds.
-
-Cloudflare Workers and D1 database integration are not part of the currently implemented application. Deployment configuration should be reviewed against the target hosting environment before publication.
-
-## Current Scope and Limitations
-
-- The application currently focuses on study organization and learning progress tracking.
-- AI-powered personal finance functionality is not part of the current core application.
-- Supabase synchronization requires external configuration and authentication.
-- Production cloud synchronization has not been independently validated.
-- Deployment configuration does not, by itself, establish that a production deployment is active.
-
-## Future Development
-
-Potential improvements include:
-
-- More advanced learning analytics and reports
-- Expanded automated and end-to-end testing
-- Improved synchronization monitoring and recovery
-- Additional integrations and AI-assisted study workflows
-- Further improvements to architecture, security, and deployment
+**Mariana Vieira** · [GitHub](https://github.com/marianavagostini-byte) · [LinkedIn](https://www.linkedin.com/in/mariana-vieira-1b4980213/)
