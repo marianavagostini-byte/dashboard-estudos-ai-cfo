@@ -14,7 +14,8 @@ import {
   getCatalogTopicStatus,
 } from './catalogProgress'
 import { loadStoredReports } from './studyReportStore'
-import { useImportReport, ImportReportDialog } from './importStudyReport'
+import { ImportReportDialog } from './importStudyReport'
+import { useImportReport } from './useImportReport'
 import './App.css'
 
 type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'settings' | 'livres'
@@ -287,17 +288,6 @@ function App() {
 
   const sync = useCloudSync(async () => { await refresh() })
   const { requestSync } = sync
-  const {
-    isImporting,
-    importResult,
-    operationPlan,
-    hasReport,
-    handleFileSelect,
-    handleDragOver,
-    handleDrop,
-    confirmImport,
-    cancelImport,
-  } = useImportReport()
 
   // Alterações locais continuam gravadas primeiro no IndexedDB; depois são enviadas.
   const refreshAndSync = useCallback(async () => {
@@ -309,6 +299,18 @@ function App() {
     const detail = error instanceof Error ? error.message : 'Falha desconhecida ao atualizar os dados.'
     setImportRefreshError(`Importação gravada com sucesso, mas a atualização da interface falhou: ${detail}`)
   }, [])
+
+  const {
+    isImporting,
+    importResult,
+    operationPlan,
+    hasReport,
+    handleFileSelect,
+    handleDragOver,
+    handleDrop,
+    confirmImport,
+    cancelImport,
+  } = useImportReport(async () => { try { await refreshAndSync() } catch (error) { handleImportRefreshFailure(error) } })
 
   useEffect(() => {
     let mounted = true
@@ -333,15 +335,6 @@ function App() {
     void initialize()
     return () => { mounted = false }
   }, [])
-
-  useEffect(() => {
-    // Only sync on a genuine new import (success === true from a fresh import),
-    // not on 'ja_importado' (which has success===false) or on cancellation.
-    if (importResult.success) {
-      // The effect intentionally synchronizes the committed import with storage and cloud sync.
-      void refreshAndSync().catch(handleImportRefreshFailure)
-    }
-  }, [handleImportRefreshFailure, importResult.success, refreshAndSync])
 
   async function retryImportRefresh() {
     try {

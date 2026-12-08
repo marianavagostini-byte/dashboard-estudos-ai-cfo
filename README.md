@@ -13,11 +13,13 @@
 
 ## Visual Preview
 
-![Overview](docs/assets/overview.png)
+![Current overview](docs/assets/overview-current.png)
 
-![Roadmap](docs/assets/roadmap.png)
+![Import a JSON report](docs/assets/import-json-current.png)
 
-![Project milestones](docs/assets/project-milestones.png)
+![Paste a Gemini report](docs/assets/import-paste-current.png)
+
+![Import demo](docs/assets/import-demo.gif)
 
 ## Key Features
 
@@ -27,6 +29,9 @@
 - **Implemented:** local persistence with IndexedDB and import/export backup
 - **Implemented:** PWA manifest, service worker, and offline navigation fallback
 - **Implemented:** optional Supabase synchronization when configured and authenticated
+- **Implemented:** Gemini/ChatGPT study-report import by JSON file or pasted text, with optional session metadata
+- **Implemented:** unknown topics routed to Estudos Livres (free studies) without manual catalog mapping
+- **Implemented:** import preview and explicit user confirmation before completion is recorded
 
 ## Architecture
 
@@ -47,9 +52,6 @@ flowchart LR
 3. Study data persists locally in IndexedDB, so core use works offline.
 4. When Supabase is configured, data can synchronize across devices.
 
-![Stage details](docs/assets/stage-details.png)
-
-![Settings](docs/assets/settings.png)
 
 ## Getting Started
 

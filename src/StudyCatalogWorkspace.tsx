@@ -88,16 +88,14 @@ export function StudyCatalogWorkspace({
     : undefined
   const selectedStatus = selected ? getCatalogTopicStatus(selected.topic.id, records) : undefined
   const selectedRecord = selected ? getCatalogTopicRecord(records, selected.topic.id) : undefined
-  const selectedEvidence = useMemo(() => {
-    if (!selected) return undefined
-    const stored = loadStoredReports(records)
-    return evaluateTopicEvidence({
-      topicId: selected.topic.id,
-      reports: stored.reports,
-      currentStatus: getCatalogTopicStatus(selected.topic.id, records),
-      statusOf: (topicId) => getCatalogTopicStatus(topicId, records),
-    })
-  }, [selected, records])
+  const selectedEvidence = selected
+    ? evaluateTopicEvidence({
+        topicId: selected.topic.id,
+        reports: loadStoredReports(records).reports,
+        currentStatus: getCatalogTopicStatus(selected.topic.id, records),
+        statusOf: (topicId) => getCatalogTopicStatus(topicId, records),
+      })
+    : undefined
   const missingPrerequisites = selected
     ? (selected.topic.prerequisites ?? []).filter((id) => getCatalogTopicStatus(id, records) !== 'Concluído')
     : []
