@@ -48,7 +48,9 @@ export function reportContentKey(report: StudyReport): string {
 export function buildReportRecord(report: StudyReport, fingerprint: string): StudyRecord {
   if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Impressão digital do relatório inválida.')
   const sessionDate = report.session?.started_at ?? report.session?.ended_at ?? ''
-  const sessionEndedAt = report.session?.ended_at ?? ''
+  // Sem sessão não há data real a inventar: epoch é o sentinela determinístico
+  // já usado na sincronização, e evita timestamp vazio rejeitado pelo Postgres.
+  const sessionEndedAt = report.session?.ended_at ?? new Date(0).toISOString()
   return {
     id: reportRecordId(report.report_id),
     type: 'session',

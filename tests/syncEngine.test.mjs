@@ -163,6 +163,28 @@ test('sincronização bloqueia conflito de ID v3 já visto no servidor mesmo sem
   assert.deepEqual(server.rows.get(`u1:${canonical.id}`).record, canonical)
 })
 
+test('registro v3 sem sessão: timestamp local vazio equivale ao epoch já sincronizado, sem sobrescrever', async () => {
+  const server = createServer()
+  const epoch = new Date(0).toISOString()
+  const canonical = {
+    id: 'gemini-report:00000000-0000-4000-8000-000000000003',
+    type: 'session', title: 'Relatório de estudo — ',
+    data: { kind: 'studyReportV3', value: 'original', date: '' },
+    createdAt: epoch, updatedAt: epoch,
+  }
+  await sync(createDevice([canonical]), server)
+  const local = { ...canonical, createdAt: '', updatedAt: '' }
+  const device = createDevice([local])
+
+  assert.equal(recordSignature(local), recordSignature(canonical))
+  assert.deepEqual(await sync(device, server), { pulled: 0, pushed: 0, rejected: 0, held: [] })
+  assert.deepEqual(device.records.get(local.id), local, 'registro local imutável não foi sobrescrito')
+  assert.deepEqual(server.rows.get(`u1:${local.id}`).record, canonical, 'registro remoto não foi alterado')
+  // Qualquer diferença real de conteúdo continua bloqueando.
+  device.records.set(local.id, { ...local, data: { ...local.data, value: 'divergente' } })
+  await assert.rejects(sync(device, server), /registro v3 imutável.*nenhuma alteração foi enviada/)
+})
+
 test('conflito concorrente: a edição com updatedAt mais recente prevalece nos dois dispositivos', async () => {
   const server = createServer()
   const base = stage('a', 'Não iniciado', '2026-11-10T10:00:00.000Z')

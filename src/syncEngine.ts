@@ -113,9 +113,23 @@ export function stableStringify(value: unknown): string {
   return JSON.stringify(value)
 }
 
-/** Assinatura do conteúdo (cyrb53 sobre JSON estável). */
+/**
+ * Assinatura do conteúdo (cyrb53 sobre JSON estável).
+ * Relatórios v3 sem sessão foram gravados localmente com timestamps vazios;
+ * ao sincronizar, o envio os normaliza para o epoch. Essa é a mesma versão
+ * semântica do registro imutável, então a assinatura reconhece a equivalência
+ * sem sobrescrever o registro local nem o remoto. Qualquer outra diferença
+ * continua gerando assinatura diferente e bloqueando a sincronização.
+ */
 export function recordSignature(record: StudyRecord): string {
-  const text = stableStringify(record)
+  const canonical = isImmutableV3RecordId(record.id)
+    ? {
+        ...record,
+        createdAt: record.createdAt || new Date(0).toISOString(),
+        updatedAt: record.updatedAt || new Date(0).toISOString(),
+      }
+    : record
+  const text = stableStringify(canonical)
   let h1 = 0xdeadbeef
   let h2 = 0x41c6ce57
   for (let index = 0; index < text.length; index += 1) {
