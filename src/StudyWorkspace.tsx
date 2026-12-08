@@ -733,6 +733,7 @@ function SettingsPanel({
           approvedByUser: true,
           previewToken: reportPreview.operation.token,
           confirmCompletion: reportConfirmIds,
+          allowFreeStudies: true,
         })
         successMessage = result.outcome === 'ja_importado'
           ? `O relatório ${result.reportId ?? ''} já estava registrado; nenhuma duplicata foi gravada.`
