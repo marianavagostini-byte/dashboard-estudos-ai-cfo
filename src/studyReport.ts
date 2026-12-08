@@ -218,7 +218,7 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       study.justification = [base, ...aliasNotes].filter(Boolean).join(' ')
     }
     const value2 = study
-    onlyKeys(value2, ['subject_id', 'topic_id', 'subtopics', 'content_studied', 'consolidated', 'difficulties', 'exercises', 'demonstrations', 'suggested_status', 'justification'], label)
+    onlyKeys(value2, ['subject_id', 'topic_id', 'subtopics', 'content_studied', 'consolidated', 'difficulties', 'exercises', 'demonstrations', 'suggested_status', 'justification'], label, ['demonstrations'])
     const subjectId = text(value2.subject_id, `${label}.subject_id`, 200)
     const topicId = text(value2.topic_id, `${label}.topic_id`, 200)
     const catalogEntry = findStudyTopic(topicId)
@@ -329,9 +329,9 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       }
     })
 
-    if (!Array.isArray(value2.demonstrations)) throw new Error(`${label}.demonstrations deve ser uma lista.`)
-    if (value2.demonstrations.length > studyReportLimits.maxDemonstrations) throw new Error(`${label}.demonstrations excede ${studyReportLimits.maxDemonstrations} itens.`)
-    const demonstrations = value2.demonstrations.map((item, demoIndex): ReportDemonstration => {
+    if (value2.demonstrations !== undefined && !Array.isArray(value2.demonstrations)) throw new Error(`${label}.demonstrations deve ser uma lista.`)
+    if ((value2.demonstrations?.length ?? 0) > studyReportLimits.maxDemonstrations) throw new Error(`${label}.demonstrations excede ${studyReportLimits.maxDemonstrations} itens.`)
+    const demonstrations = (value2.demonstrations ?? []).map((item, demoIndex): ReportDemonstration => {
       const demoLabel = `${label}.demonstrations[${demoIndex}]`
       if (!isObject(item)) throw new Error(`${demoLabel} deve ser um objeto.`)
       onlyKeys(item, ['type', 'description', 'subtopics', 'criteria', 'integrated'], demoLabel)

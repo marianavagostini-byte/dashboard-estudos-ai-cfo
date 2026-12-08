@@ -171,3 +171,5 @@ test('campo realmente desconhecido continua rejeitado', () => {
   input.studies[0].campo_inventado = 1
   assert.throws(() => validate(input), /desconhecido.*campo_inventado/)
 })
+
+test('demonstrations ausente é aceito como lista vazia', () => { const i=clone(); delete i.studies[0].demonstrations; assert.deepEqual(validate(i).studies[0].demonstrations, []) })
