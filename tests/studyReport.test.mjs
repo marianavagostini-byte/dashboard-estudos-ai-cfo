@@ -150,3 +150,24 @@ test('o exemplo produz o veredito esperado no avaliador', () => {
   assert.equal(evaluation.verdict, 'insuficiente')
   assert.deepEqual(evaluation.checklist.filter(({ met }) => !met).map(({ id }) => id), ['subtopicos', 'sucessos', 'dias'])
 })
+
+test('aliases Gemini mastery_evidence/completion_criteria_met/proposed_status são normalizados', () => {
+  const input = clone()
+  delete input.session
+  const study = input.studies[0]
+  study.mastery_evidence = ['Explicou métodos HTTP sem ajuda']
+  study.completion_criteria_met = true
+  study.proposed_status = study.suggested_status
+  delete study.suggested_status
+  const report = validate(input)
+  assert.equal(report.session, undefined)
+  assert.equal(report.studies[0].suggested_status, 'Em andamento')
+  assert.match(report.studies[0].justification, /Evidência de domínio/)
+  assert.match(report.studies[0].justification, /Critérios de conclusão atendidos/)
+})
+
+test('campo realmente desconhecido continua rejeitado', () => {
+  const input = clone()
+  input.studies[0].campo_inventado = 1
+  assert.throws(() => validate(input), /desconhecido.*campo_inventado/)
+})

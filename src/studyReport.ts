@@ -94,10 +94,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
-function onlyKeys(value: Record<string, unknown>, keys: readonly string[], label: string): void {
+function onlyKeys(value: Record<string, unknown>, keys: readonly string[], label: string, optional: readonly string[] = []): void {
   const extra = Object.keys(value).filter((key) => !keys.includes(key))
   if (extra.length) throw new Error(`${label} contém campo(s) desconhecido(s): ${extra.join(', ')}.`)
-  const missing = keys.filter((key) => !(key in value))
+  const missing = keys.filter((key) => !(key in value) && !optional.includes(key))
   if (missing.length) throw new Error(`${label} não tem o(s) campo(s) obrigatório(s): ${missing.join(', ')}.`)
 }
 
@@ -153,7 +153,7 @@ function normalizeTitle(value: string): string {
 export function validateStudyReport(input: unknown, options: StudyReportValidationOptions = {}): StudyReport {
   const strict = !options.historical
   if (!isObject(input)) throw new Error('O relatório deve ser um objeto JSON.')
-  onlyKeys(input, ['schema_version', 'report_id', 'source', 'session', 'studies', 'next_step', 'notes'], 'O relatório')
+  onlyKeys(input, ['schema_version', 'report_id', 'source', 'session', 'studies', 'next_step', 'notes'], 'O relatório', ['session'])
   if (input.schema_version !== 3) throw new Error('Versão de relatório não suportada; esperado schema_version 3.')
   const reportId = text(input.report_id, 'report_id', 36)
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reportId)) throw new Error('report_id deve ser um UUID válido.')
@@ -188,9 +188,39 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
   const studies = input.studies.map((value, index): ReportStudy => {
     const label = `studies[${index}]`
     if (!isObject(value)) throw new Error(`${label} deve ser um objeto.`)
-    onlyKeys(value, ['subject_id', 'topic_id', 'subtopics', 'content_studied', 'consolidated', 'difficulties', 'exercises', 'demonstrations', 'suggested_status', 'justification'], label)
-    const subjectId = text(value.subject_id, `${label}.subject_id`, 200)
-    const topicId = text(value.topic_id, `${label}.topic_id`, 200)
+    // Aliases emitted by some Gemini prompts, normalized to the canonical v3
+    // contract. Unknown fields beyond these aliases are still rejected below.
+    const study = { ...value }
+    if ('proposed_status' in study) {
+      if (!('suggested_status' in study)) study.suggested_status = study.proposed_status
+      delete study.proposed_status
+    }
+    const aliasNotes: string[] = []
+    if ('mastery_evidence' in study) {
+      const evidence = study.mastery_evidence
+      const items = Array.isArray(evidence) ? evidence : [evidence]
+      for (const item of items) {
+        if (typeof item === 'string' && item.trim()) aliasNotes.push(`Evidência de domínio: ${item.trim()}`)
+        else if (isObject(item) && typeof item.description === 'string') aliasNotes.push(`Evidência de domínio: ${item.description}`)
+        else throw new Error(`${label}.mastery_evidence deve ser texto ou lista de textos/descrições.`)
+      }
+      delete study.mastery_evidence
+    }
+    if ('completion_criteria_met' in study) {
+      const criteria = study.completion_criteria_met
+      if (typeof criteria === 'boolean') aliasNotes.push(`Critérios de conclusão atendidos (relato): ${criteria ? 'sim' : 'não'}.`)
+      else if (Array.isArray(criteria) && criteria.every((c) => typeof c === 'string')) aliasNotes.push(`Critérios de conclusão atendidos (relato): ${criteria.join('; ')}.`)
+      else throw new Error(`${label}.completion_criteria_met deve ser booleano ou lista de textos.`)
+      delete study.completion_criteria_met
+    }
+    if (aliasNotes.length) {
+      const base = typeof study.justification === 'string' ? study.justification : ''
+      study.justification = [base, ...aliasNotes].filter(Boolean).join(' ')
+    }
+    const value2 = study
+    onlyKeys(value2, ['subject_id', 'topic_id', 'subtopics', 'content_studied', 'consolidated', 'difficulties', 'exercises', 'demonstrations', 'suggested_status', 'justification'], label)
+    const subjectId = text(value2.subject_id, `${label}.subject_id`, 200)
+    const topicId = text(value2.topic_id, `${label}.topic_id`, 200)
     const catalogEntry = findStudyTopic(topicId)
     let resolvedTopic = catalogEntry?.topic
 
@@ -233,8 +263,8 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
         : []
     )
 
-    if (!Array.isArray(value.subtopics) || value.subtopics.length === 0) throw new Error(`${label}.subtopics deve listar pelo menos um subtópico estudado.`)
-    const subtopics = value.subtopics.map((item, subIndex) => {
+    if (!Array.isArray(value2.subtopics) || value2.subtopics.length === 0) throw new Error(`${label}.subtopics deve listar pelo menos um subtópico estudado.`)
+    const subtopics = value2.subtopics.map((item, subIndex) => {
       const subLabel = `${label}.subtopics[${subIndex}]`
       if (!isObject(item)) throw new Error(`${subLabel} deve ser um objeto.`)
       onlyKeys(item, ['id', 'title', 'coverage'], subLabel)
@@ -263,9 +293,9 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       }
     }
 
-    if (!Array.isArray(value.exercises)) throw new Error(`${label}.exercises deve ser uma lista.`)
-    if (value.exercises.length > studyReportLimits.maxExercises) throw new Error(`${label}.exercises excede ${studyReportLimits.maxExercises} itens.`)
-    const exercises = value.exercises.map((item, exIndex): ReportExercise => {
+    if (!Array.isArray(value2.exercises)) throw new Error(`${label}.exercises deve ser uma lista.`)
+    if (value2.exercises.length > studyReportLimits.maxExercises) throw new Error(`${label}.exercises excede ${studyReportLimits.maxExercises} itens.`)
+    const exercises = value2.exercises.map((item, exIndex): ReportExercise => {
       const exLabel = `${label}.exercises[${exIndex}]`
       if (!isObject(item)) throw new Error(`${exLabel} deve ser um objeto.`)
       onlyKeys(item, ['id', 'description', 'attempted', 'result', 'help_level', 'kind', 'subtopics', 'criteria', 'notes'], exLabel)
@@ -299,9 +329,9 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       }
     })
 
-    if (!Array.isArray(value.demonstrations)) throw new Error(`${label}.demonstrations deve ser uma lista.`)
-    if (value.demonstrations.length > studyReportLimits.maxDemonstrations) throw new Error(`${label}.demonstrations excede ${studyReportLimits.maxDemonstrations} itens.`)
-    const demonstrations = value.demonstrations.map((item, demoIndex): ReportDemonstration => {
+    if (!Array.isArray(value2.demonstrations)) throw new Error(`${label}.demonstrations deve ser uma lista.`)
+    if (value2.demonstrations.length > studyReportLimits.maxDemonstrations) throw new Error(`${label}.demonstrations excede ${studyReportLimits.maxDemonstrations} itens.`)
+    const demonstrations = value2.demonstrations.map((item, demoIndex): ReportDemonstration => {
       const demoLabel = `${label}.demonstrations[${demoIndex}]`
       if (!isObject(item)) throw new Error(`${demoLabel} deve ser um objeto.`)
       onlyKeys(item, ['type', 'description', 'subtopics', 'criteria', 'integrated'], demoLabel)
@@ -320,13 +350,13 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
       subject_id: subjectId,
       topic_id: reportTopicId,
       subtopics,
-      content_studied: textList(value.content_studied, `${label}.content_studied`),
-      consolidated: textList(value.consolidated, `${label}.consolidated`),
-      difficulties: textList(value.difficulties, `${label}.difficulties`),
+      content_studied: textList(value2.content_studied, `${label}.content_studied`),
+      consolidated: textList(value2.consolidated, `${label}.consolidated`),
+      difficulties: textList(value2.difficulties, `${label}.difficulties`),
       exercises,
       demonstrations,
-      suggested_status: oneOf(value.suggested_status, suggestedStatuses, `${label}.suggested_status`),
-      justification: text(value.justification, `${label}.justification`),
+      suggested_status: oneOf(value2.suggested_status, suggestedStatuses, `${label}.suggested_status`),
+      justification: text(value2.justification, `${label}.justification`),
     }
   })
   if (new Set(studies.map(({ topic_id: topicId }) => topicId)).size !== studies.length) throw new Error('studies contém tópicos repetidos.')
