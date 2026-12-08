@@ -5,7 +5,7 @@
   "description": "Relatório gerado por um assistente (ex.: Gemini) com evidências de estudo. Regras que dependem do catálogo (IDs de tópicos, subtópicos e critérios, títulos) e da coerência entre campos são verificadas pelo validador do Dashboard (src/studyReport.ts).",
   "type": "object",
   "additionalProperties": false,
-  "required": ["schema_version", "report_id", "source", "session", "studies", "next_step", "notes"],
+  "required": ["schema_version", "report_id", "source", "studies", "next_step", "notes"],
   "properties": {
     "schema_version": { "const": 3 },
     "report_id": { "type": "string", "format": "uuid" },

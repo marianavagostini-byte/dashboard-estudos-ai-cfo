@@ -17,7 +17,7 @@ import { loadStoredReports } from './studyReportStore'
 import { useImportReport, ImportReportDialog } from './importStudyReport'
 import './App.css'
 
-type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'settings'
+type SectionId = 'overview' | 'roadmap' | 'projects' | 'materials' | 'settings' | 'livres'
 
 const iconShapes = {
   overview: (
@@ -73,6 +73,7 @@ const navItems: { id: SectionId; label: string; icon: IconName }[] = [
   { id: 'projects', label: 'Exercícios', icon: 'projects' },
   { id: 'materials', label: 'Materiais', icon: 'materials' },
   { id: 'settings', label: 'Configurações', icon: 'settings' },
+  { id: 'livres', label: 'Livres', icon: 'materials' },
 ]
 
 const sectionDescriptions: Record<SectionId, string> = {
@@ -81,6 +82,7 @@ const sectionDescriptions: Record<SectionId, string> = {
   projects: 'Aplique seus estudos nos marcos práticos do AI Personal CFO.',
   materials: 'Consulte os links de estudo organizados por módulo e etapa.',
   settings: '',
+  livres: 'Tópicos livres não definidos no catálogo.',
 }
 
 function areaState(area: { completed: number; inProgress: number; total: number }) {

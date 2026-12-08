@@ -72,7 +72,7 @@ export interface StudyReport {
   schema_version: 3
   report_id: string
   source: string
-  session: { started_at: string; ended_at: string; duration_minutes: number }
+  session?: { started_at: string; ended_at: string; duration_minutes: number }
   studies: ReportStudy[]
   next_step: { topic_id: string; description: string } | null
   notes: string[]
@@ -159,21 +159,27 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(reportId)) throw new Error('report_id deve ser um UUID válido.')
   const source = text(input.source, 'source', studyReportLimits.maxSourceLength)
 
-  if (!isObject(input.session)) throw new Error('session deve ser um objeto.')
-  onlyKeys(input.session, ['started_at', 'ended_at', 'duration_minutes'], 'session')
-  const startedAt = validateDateTime(input.session.started_at, 'session.started_at')
-  const endedAt = validateDateTime(input.session.ended_at, 'session.ended_at')
-  const elapsedMs = Date.parse(endedAt) - Date.parse(startedAt)
-  if (elapsedMs <= 0) throw new Error('session.ended_at deve ser posterior a session.started_at.')
-  if (elapsedMs > 24 * 3_600_000) throw new Error('A sessão não pode durar mais de 24 horas entre início e fim.')
-  const duration = input.session.duration_minutes
-  if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < 1 || duration > studyReportLimits.maxDurationMinutes) {
-    throw new Error(`session.duration_minutes deve ser um inteiro entre 1 e ${studyReportLimits.maxDurationMinutes}.`)
-  }
-  if (duration > Math.ceil(elapsedMs / 60_000)) throw new Error('session.duration_minutes não pode exceder o intervalo entre início e fim.')
-  if (strict) {
-    const now = (options.now ?? new Date()).getTime()
-    if (Date.parse(endedAt) > now + studyReportLimits.futureToleranceMs) throw new Error('A sessão não pode terminar no futuro.')
+  let startedAt: string | undefined
+  let endedAt: string | undefined
+  let duration: number | undefined
+
+  if (input.session !== undefined) {
+    if (!isObject(input.session)) throw new Error('session deve ser um objeto.')
+    onlyKeys(input.session, ['started_at', 'ended_at', 'duration_minutes'], 'session')
+    startedAt = validateDateTime(input.session.started_at, 'session.started_at')
+    endedAt = validateDateTime(input.session.ended_at, 'session.ended_at')
+    const elapsedMs = Date.parse(endedAt) - Date.parse(startedAt)
+    if (elapsedMs <= 0) throw new Error('session.ended_at deve ser posterior a session.started_at.')
+    if (elapsedMs > 24 * 3_600_000) throw new Error('A sessão não pode durar mais de 24 horas entre início e fim.')
+    duration = input.session.duration_minutes as number
+    if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < 1 || duration > studyReportLimits.maxDurationMinutes) {
+      throw new Error(`session.duration_minutes deve ser um inteiro entre 1 e ${studyReportLimits.maxDurationMinutes}.`)
+    }
+    if (duration > Math.ceil(elapsedMs / 60_000)) throw new Error('session.duration_minutes não pode exceder o intervalo entre início e fim.')
+    if (strict) {
+      const now = (options.now ?? new Date()).getTime()
+      if (Date.parse(endedAt) > now + studyReportLimits.futureToleranceMs) throw new Error('A sessão não pode terminar no futuro.')
+    }
   }
 
   if (!Array.isArray(input.studies) || input.studies.length === 0) throw new Error('studies deve ser uma lista com pelo menos um tópico.')
@@ -334,14 +340,38 @@ export function validateStudyReport(input: unknown, options: StudyReportValidati
     nextStep = { topic_id: topicId, description: text(input.next_step.description, 'next_step.description') }
   }
 
-  return {
+  const reportWithoutSession: Omit<StudyReport, 'session'> = {
     schema_version: 3,
     report_id: reportId,
     source,
-    session: { started_at: startedAt, ended_at: endedAt, duration_minutes: duration },
     studies,
     next_step: nextStep,
     notes: textList(input.notes, 'notes'),
+  }
+
+  let sessionData: StudyReport['session'] | undefined
+
+  if (input.session !== undefined) {
+    const startedAt = validateDateTime(input.session.started_at, 'session.started_at')
+    const endedAt = validateDateTime(input.session.ended_at, 'session.ended_at')
+    const elapsedMs = Date.parse(endedAt) - Date.parse(startedAt)
+    if (elapsedMs <= 0) throw new Error('session.ended_at deve ser posterior a session.started_at.')
+    if (elapsedMs > 24 * 3_600_000) throw new Error('A sessão não pode durar mais de 24 horas entre início e fim.')
+    const duration = input.session.duration_minutes
+    if (typeof duration !== 'number' || !Number.isInteger(duration) || duration < 1 || duration > studyReportLimits.maxDurationMinutes) {
+      throw new Error(`session.duration_minutes deve ser um inteiro entre 1 e ${studyReportLimits.maxDurationMinutes}.`)
+    }
+    if (duration > Math.ceil(elapsedMs / 60_000)) throw new Error('session.duration_minutes não pode exceder o intervalo entre início e fim.')
+    if (strict) {
+      const now = (options.now ?? new Date()).getTime()
+      if (Date.parse(endedAt) > now + studyReportLimits.futureToleranceMs) throw new Error('A sessão não pode terminar no futuro.')
+    }
+    sessionData = { started_at: startedAt, ended_at: endedAt, duration_minutes: duration }
+  }
+
+  return {
+    ...reportWithoutSession,
+    ...(sessionData ? { session: sessionData } : {}),
   }
 }
 

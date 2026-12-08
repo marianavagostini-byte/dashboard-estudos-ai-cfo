@@ -47,22 +47,24 @@ export function reportContentKey(report: StudyReport): string {
  */
 export function buildReportRecord(report: StudyReport, fingerprint: string): StudyRecord {
   if (!/^[0-9a-f]{64}$/.test(fingerprint)) throw new Error('Impressão digital do relatório inválida.')
+  const sessionDate = report.session?.started_at ?? report.session?.ended_at ?? ''
+  const sessionEndedAt = report.session?.ended_at ?? ''
   return {
     id: reportRecordId(report.report_id),
     type: 'session',
-    title: `Relatório de estudo — ${report.session.started_at.slice(0, 10)}`,
+    title: `Relatório de estudo — ${sessionDate.slice(0, 10)}`,
     data: {
       kind: reportRecordKind,
       schemaVersion: '3',
       reportId: report.report_id,
       fingerprint,
-      date: report.session.started_at,
+      date: sessionDate,
       source: report.source,
       topicIds: JSON.stringify(report.studies.map(({ topic_id: topicId }) => topicId)),
       report: JSON.stringify(report),
     },
-    createdAt: report.session.ended_at,
-    updatedAt: report.session.ended_at,
+    createdAt: sessionEndedAt,
+    updatedAt: sessionEndedAt,
   }
 }
 

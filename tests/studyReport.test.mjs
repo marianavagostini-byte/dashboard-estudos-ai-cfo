@@ -47,7 +47,7 @@ test('exemplo oficial v3 é válido', () => {
 
 test('o JSON Schema documenta os mesmos campos que o validador exige', async () => {
   const schema = JSON.parse(await readFile(new URL('../integracao/schemas/study-report-v3.schema.json', import.meta.url), 'utf8'))
-  assert.deepEqual([...schema.required].sort(), Object.keys(example).sort())
+  assert.deepEqual([...schema.required].sort(), Object.keys(example).sort().filter(k => k !== 'session'))
   assert.equal(schema.additionalProperties, false)
   const study = schema.properties.studies.items
   assert.deepEqual([...study.required].sort(), Object.keys(example.studies[0]).sort())

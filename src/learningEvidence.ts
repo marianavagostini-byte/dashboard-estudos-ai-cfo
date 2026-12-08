@@ -219,9 +219,16 @@ function dayNumber(date: string): number {
 
 /** Ordena relatórios de forma determinística: início da sessão, depois report_id. */
 export function sortReports(reports: readonly StudyReport[]): StudyReport[] {
-  return [...reports].sort((left, right) =>
-    Date.parse(left.session.started_at) - Date.parse(right.session.started_at)
-    || left.report_id.localeCompare(right.report_id))
+  return [...reports].sort((left, right) => {
+    const leftSession = left.session?.started_at
+    const rightSession = right.session?.started_at
+    if (leftSession !== undefined && rightSession !== undefined) {
+      return Date.parse(leftSession) - Date.parse(rightSession)
+    }
+    if (leftSession !== undefined) return -1
+    if (rightSession !== undefined) return 1
+    return left.report_id.localeCompare(right.report_id)
+  })
 }
 
 function collectEvents(topicId: string, reports: readonly StudyReport[], aliases: ReadonlyMap<string, string>): { events: EvidenceEvent[]; unmatched: string[] } {
@@ -240,7 +247,8 @@ function collectEvents(topicId: string, reports: readonly StudyReport[], aliases
   }
   for (const report of sortReports(reports)) {
     // Data local da sessão, no fuso declarado no próprio relatório.
-    const date = report.session.started_at.slice(0, 10)
+    // Aceita relatórios sem session (dados simplificados de importação).
+    const date = report.session?.started_at?.slice(0, 10) || '0001-01-01'
     for (const study of report.studies) {
       if (study.topic_id !== topicId) continue
       const reviewedSubtopics = new Set(study.subtopics

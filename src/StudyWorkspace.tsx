@@ -38,7 +38,7 @@ import { loadStoredReports } from './studyReportStore'
 import { previewCompletionRepair, applyCompletionRepair, listCompletionRepairs } from './completionRepairDatabase'
 import type { CompletionRepairDecision, CompletionRepairPreview } from './completionRepair'
 
-export type WorkspaceSection = 'roadmap' | 'projects' | 'materials' | 'settings'
+export type WorkspaceSection = 'roadmap' | 'projects' | 'materials' | 'settings' | 'livres'
 
 function getModuleMaterials(module: (typeof learningRoadmap)[number]) {
   const resources = new Map<string, { resource: RoadmapStage['resources'][number]; stages: string[] }>()
@@ -701,8 +701,8 @@ function SettingsPanel({
     try {
       const parsed: unknown = JSON.parse(fileText)
       if (parsed && typeof parsed === 'object' && 'schema_version' in parsed && parsed.schema_version === 3) {
-        const report = parseStudyReportJson(fileText)
-        const operation = await previewStudyReport(report)
+        const report = parseStudyReportJson(fileText, { allowFreeStudies: true })
+        const operation = await previewStudyReport(report, { allowFreeStudies: true })
         setReportPreview({ kind: 'gemini', report, operation })
         return
       }
@@ -882,7 +882,7 @@ function SettingsPanel({
               <section className="report-v3-evidence" aria-label="Avaliação das evidências do Gemini">
                 {!reportRegistered && <p>Nenhuma alteração foi gravada durante a análise.</p>}
                 <p>
-                  Relatório Gemini v3 · {reportPreview.report.report_id} · {reportPreview.report.session.duration_minutes} min
+                  Relatório Gemini v3 · {reportPreview.report.report_id}{reportPreview.report.session?.duration_minutes !== undefined ? ` · ${reportPreview.report.session.duration_minutes} min` : ''}
                 </p>
                 {reportPreview.operation.outcome === 'ja_importado' && (
                   <p className="muted-note">Este relatório já está registrado; a confirmação não criará uma duplicata.</p>

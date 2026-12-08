@@ -208,8 +208,8 @@ const R1 = reportJson(1, 6, [[0, 'Independente'], [1, 'Dica leve']], [['explicac
 const R2 = reportJson(2, 3, [[2, 'Independente']], [['aplicacao', 2]])
 
 async function previewAndImport(input, confirmCompletion = []) {
-  const preview = await previewStudyReport(input, { confirmCompletion })
-  return importStudyReport(input, { approvedByUser: true, previewToken: preview.token, confirmCompletion })
+  const preview = await previewStudyReport(input, { confirmCompletion, allowFreeStudies: true })
+  return importStudyReport(input, { approvedByUser: true, previewToken: preview.token, confirmCompletion, allowFreeStudies: true })
 }
 
 /** Banco com R1 e R2 importados (HTTP com evidência suficiente, em andamento). */
@@ -227,10 +227,10 @@ async function historyRecords() {
 test('prévia não grava; importação grava relatório e tópico numa transação; reimportação é idempotente', async () => {
   const fixture = createFakeIndexedDb()
   await withDb(fixture, async () => {
-    const preview = await previewStudyReport(R1)
+    const preview = await previewStudyReport(R1, { allowFreeStudies: true })
     assert.equal(fixture.stores.records.size, 0, 'a prévia é somente leitura')
     assert.equal(preview.outcome, 'aplicar')
-    const result = await importStudyReport(R1, { approvedByUser: true, previewToken: preview.token })
+    const result = await importStudyReport(R1, { approvedByUser: true, previewToken: preview.token, allowFreeStudies: true })
     assert.equal(result.outcome, 'aplicar')
     assert.deepEqual(result.statusChanges.map(({ to }) => to), ['Em andamento'])
     assert.deepEqual(recordsOf(fixture).map(({ id }) => id), [`gemini-report:${uuid(1)}`, `roadmap-topic:${HTTP}`])
@@ -251,10 +251,10 @@ test('prévia não grava; importação grava relatório e tópico numa transaç�
 test('aprovação explícita e token são obrigatórios', async () => {
   const fixture = createFakeIndexedDb()
   await withDb(fixture, async () => {
-    const { token } = await previewStudyReport(R1)
-    await assert.rejects(importStudyReport(R1, { approvedByUser: false, previewToken: token }), /aprovação explícita/)
-    await assert.rejects(importStudyReport(R1, { approvedByUser: true, previewToken: '' }), /Token da prévia/)
-    await assert.rejects(importStudyReport({ ...R1, schema_version: 2 }, { approvedByUser: true, previewToken: token }), /schema_version 3/)
+    const { token } = await previewStudyReport(R1, { allowFreeStudies: true })
+    await assert.rejects(importStudyReport(R1, { approvedByUser: false, previewToken: token, allowFreeStudies: true }), /aprovação explícita/)
+    await assert.rejects(importStudyReport(R1, { approvedByUser: true, previewToken: '', allowFreeStudies: true }), /Token da prévia/)
+    await assert.rejects(importStudyReport({ ...R1, schema_version: 2 }, { approvedByUser: true, previewToken: token, allowFreeStudies: true }), /schema_version 3/)
     assert.equal(fixture.stores.records.size, 0)
   })
 })
@@ -264,7 +264,7 @@ test('token de prévia desatualizado cancela a gravação sem alterar nada', asy
   const fixture = createFakeIndexedDb(records)
   await withDb(fixture, async () => {
     const R3 = reportJson(3, 1, [[0, 'Independente']])
-    const preview = await previewStudyReport(R3)
+    const preview = await previewStudyReport(R3, { allowFreeStudies: true })
     const topic = fixture.stores.records.get(`roadmap-topic:${HTTP}`)
     fixture.stores.records.set(topic.id, { ...topic, data: { ...topic.data, notes: 'editado em outra aba' }, updatedAt: new Date().toISOString() })
     const before = snapshot(fixture)
@@ -281,7 +281,7 @@ test('atomicidade: falha em qualquer ponto não deixa gravação parcial', async
   const records = await historyRecords()
   const R3 = reportJson(3, 1, [[1, 'Independente']])
   const clean = createFakeIndexedDb(records)
-  const token = await withDb(clean, async () => (await previewStudyReport(R3, { confirmCompletion: [HTTP] })).token)
+  const token = await withDb(clean, async () => (await previewStudyReport(R3, { confirmCompletion: [HTTP], allowFreeStudies: true })).token)
   const scenarios = {
     'falha na leitura': { failRead: true },
     'falha ao gravar o relatório': { throwOnWrite: (store, item) => item.id.startsWith('gemini-report:') },

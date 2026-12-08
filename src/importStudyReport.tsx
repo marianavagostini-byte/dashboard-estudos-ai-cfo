@@ -35,10 +35,10 @@ export function useImportReport() {
         setImportResult({
           success: false,
           warnings: [...plan.warnings, 'Este relatório já foi importado anteriormente.'],
-          durationMinutes: parsedReport.session.duration_minutes,
+          durationMinutes: parsedReport.session?.duration_minutes,
         })
       } else {
-        setImportResult({ success: false, warnings: plan.warnings, durationMinutes: parsedReport.session.duration_minutes })
+        setImportResult({ success: false, warnings: plan.warnings, durationMinutes: parsedReport.session?.duration_minutes })
       }
     } catch (error) {
       setImportResult({
@@ -76,13 +76,13 @@ export function useImportReport() {
       setImportResult({
         success: result.outcome === 'aplicar',
         warnings: result.warnings,
-        durationMinutes: report.session.duration_minutes,
+        durationMinutes: report.session?.duration_minutes,
       })
     } catch (error) {
       setImportResult({
         success: false,
         warnings: [error instanceof Error ? error.message : 'Erro durante a gravação do relatório.'],
-        durationMinutes: report.session.duration_minutes,
+        durationMinutes: report.session?.duration_minutes,
       })
       // A failed commit may mean the database changed after the preview. Require a fresh preview.
       setOperationPlan(undefined)
