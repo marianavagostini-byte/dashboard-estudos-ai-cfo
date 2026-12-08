@@ -1181,7 +1181,7 @@ export function StudyWorkspace({
     const free = new Map<string, { title: string; content: string[]; subtopics: string[]; next: string; history: string[] }>()
     for (const report of reports) for (const study of report.studies) {
       if (findStudyTopic(study.topic_id)) continue
-      const cur = free.get(study.topic_id) ?? { title: study.topic_id, content: [], subtopics: [], next: '', history: [] }
+      const cur = free.get(study.topic_id) ?? { title: study.topic_id.replace(/^livre-/, '').replace(/-/g, ' ').replace(/^./, (c) => c.toUpperCase()), content: [], subtopics: [], next: '', history: [] }
       cur.content.push(...study.content_studied)
       cur.subtopics.push(...study.subtopics.map((x) => `${x.title} (${x.coverage})`))
       if (report.next_step?.topic_id === study.topic_id) cur.next = report.next_step.description

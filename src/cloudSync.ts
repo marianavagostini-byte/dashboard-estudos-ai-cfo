@@ -43,7 +43,8 @@ function createRemote(supabase: SupabaseClient, userId: string): RemoteSyncStore
       }
     },
     async push(items) {
-      const { data, error } = await supabase.rpc('push_study_records', { items })
+      const clean = items.map((i:any)=>({...i, record:{...i.record, updatedAt: i.record.updatedAt || i.record.createdAt || new Date(0).toISOString(), createdAt: i.record.createdAt || i.record.updatedAt || new Date(0).toISOString()}}))
+      const { data, error } = await supabase.rpc('push_study_records', { items: clean })
       if (error) throw new Error(error.message)
       if (!Array.isArray(data)) throw new Error('Resposta inválida do servidor ao enviar registros.')
       return (data as PushResult[]).map((row) => ({ ...row, rev: Number(row.rev) }))
