@@ -52,7 +52,7 @@ try {
     throw new Error('Asset inexistente não retornou 404 sem HTML de fallback.')
   }
   await page.locator('.app-shell').waitFor()
-  if (await page.locator('.sidebar-nav button').count() !== 5) throw new Error('O React não montou os cinco destinos de navegação.')
+  if (await page.locator('.sidebar-nav button').count() !== 6) throw new Error('O React não montou os seis destinos de navegação.')
   const initialRegistration = await page.evaluate(async () => {
     const registration = await navigator.serviceWorker.ready
     return { scope: registration.scope, scriptURL: registration.active?.scriptURL }
@@ -143,7 +143,7 @@ try {
   // Cobertura Playwright adicional: navegação, painéis v3 e ausência de dados reais.
   check('shell da aplicação renderiza', await page.locator('.app-shell').count() === 1)
   check('barra lateral principal existe', await page.locator('.sidebar-nav').count() === 1)
-  check('cinco destinos de navegação existem', await page.locator('.sidebar-nav button').count() === 5)
+  check('seis destinos de navegação existem', await page.locator('.sidebar-nav button').count() === 6)
   check('destino Roadmap está disponível', await page.getByRole('button', { name: /Roadmap/i }).count() >= 1)
   await page.getByRole('button', { name: /Roadmap/i }).first().click()
   check('catálogo abre após navegar para Roadmap', await page.getByText(/Catálogo · 20 matérias/i).count() >= 1)

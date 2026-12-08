@@ -287,8 +287,8 @@ try {
   assert.equal(missingAssetResponse.status(), 404)
   assert.doesNotMatch(missingAssetResponse.headers()['content-type'] ?? '', /html/i)
   await page.locator('.app-shell').waitFor()
-  assert.equal(await page.locator('.sidebar-nav button').count(), 5)
-  console.log(`Boot E2E: base ${basePath}; bundle JavaScript 200 com MIME correto; React montado com cinco destinos; asset ausente 404.`)
+  assert.equal(await page.locator('.sidebar-nav button').count(), 6)
+  console.log(`Boot E2E: base ${basePath}; bundle JavaScript 200 com MIME correto; React montado com seis destinos; asset ausente 404.`)
   await page.getByRole('button', { name: 'Configurações' }).waitFor()
 
   await check('Configurações identificam o importador Gemini v3', async () => {
