@@ -77,3 +77,37 @@ Optional Supabase sync uses `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_K
 ## Author
 
 **Mariana Vieira** · [GitHub](https://github.com/marianavagostini-byte) · [LinkedIn](https://www.linkedin.com/in/mariana-vieira-1b4980213/)
+
+## Gemini Import Flow
+
+```mermaid
+flowchart LR
+    Gemini[Study with Gemini] --> JSON[Report JSON v3]
+    JSON --> Preview[Preview and validation]
+    Preview --> Confirm[Explicit confirmation]
+    Confirm --> Topics[Catalog or free topics]
+    Topics --> IndexedDB[(IndexedDB)]
+```
+
+The report `session` field is optional. Free topics outside the catalog are imported into Estudos Livres with their own identifiers; importing alone does not mark learning as proven.
+
+## Backup and Restore
+
+```mermaid
+flowchart LR
+    IndexedDB[(IndexedDB)] --> Export[Export backup JSON]
+    Export --> File[Local backup file]
+    File --> Import[Import with preview]
+    Import --> IndexedDB
+```
+
+## PWA / Offline
+
+```mermaid
+flowchart LR
+    FirstLoad[First load online] --> SW[Service worker caches app shell]
+    SW --> Offline[Offline navigation]
+    Offline --> IndexedDB[(IndexedDB data)]
+```
+
+Core study features work offline after the first load. Supabase sync is optional and never required to open the app.
